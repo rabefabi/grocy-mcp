@@ -90,6 +90,67 @@ def _make_request_with_retry(
     return None, f"error: {error_msg}"
 
 
+def lookup_barcode(barcode: str) -> dict[str, Any]:
+    """Look up a product by its barcode in Open Food Facts."""
+    reason = invalid_gtin_reason(barcode)
+    if reason:
+        return {"status": "invalid_barcode", "barcode": barcode, "message": reason}
+    url = f"{OFF_API_BASE}/api/v0/product/{barcode}.json"
+    response, error = _make_request_with_retry(url)
+
+    if error:
+        # Distinguish source_unavailable from other errors
+        if error.startswith("source_unavailable"):
+            return {
+                "status": "source_unavailable",
+                "barcode": barcode,
+                "message": error,
+                "fallback_guidance": "OpenFoodFacts is temporarily unavailable. You can proceed to create the product without nutritional data and update it later.",
+            }
+        return {
+            "status": "error",
+            "barcode": barcode,
+            "error": error,
+            "message": f"Failed to look up barcode {barcode}",
+        }
+
+    assert response is not None
+    try:
+        data = response.json()
+
+        if data.get("status") == 0:
+            return {
+                "status": "not_found",
+                "barcode": barcode,
+                "message": "Product not found in Open Food Facts",
+            }
+
+        product = data.get("product", {})
+        return {
+            "status": "found",
+            "product_name": product.get("product_name", "Unknown"),
+            "barcode": product.get("code", barcode),
+            **_package_fields(product),
+            "calories_per_100g": product.get("nutriments", {}).get(
+                "energy-kcal_100g"
+            ),
+            "protein_per_100g": product.get("nutriments", {}).get(
+                "proteins_100g"
+            ),
+            "fat_per_100g": product.get("nutriments", {}).get("fat_100g"),
+            "carbs_per_100g": product.get("nutriments", {}).get(
+                "carbohydrates_100g"
+            ),
+            "image_url": product.get("image_url"),
+        }
+    except Exception as e:
+        return {
+            "status": "error",
+            "error": str(e),
+            "message": f"Failed to parse response for barcode {barcode}",
+        }
+
+
 def register(mcp: FastMCP, client: GrocyClient) -> None:
     """Register Open Food Facts lookup tool."""
 
@@ -119,71 +180,11 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             "invalid_barcode" without a lookup: re-read the digits.
         """
         if barcode:
-            return _lookup_by_barcode(barcode)
+            return lookup_barcode(barcode)
         elif query:
             return _search_by_query(query)
         else:
             return {"error": "Either 'query' or 'barcode' must be provided"}
-
-    def _lookup_by_barcode(barcode: str) -> dict[str, Any]:
-        """Look up a product by its barcode."""
-        reason = invalid_gtin_reason(barcode)
-        if reason:
-            return {"status": "invalid_barcode", "barcode": barcode, "message": reason}
-        url = f"{OFF_API_BASE}/api/v0/product/{barcode}.json"
-        response, error = _make_request_with_retry(url)
-        
-        if error:
-            # Distinguish source_unavailable from other errors
-            if error.startswith("source_unavailable"):
-                return {
-                    "status": "source_unavailable",
-                    "barcode": barcode,
-                    "message": error,
-                    "fallback_guidance": "OpenFoodFacts is temporarily unavailable. You can proceed to create the product without nutritional data and update it later.",
-                }
-            return {
-                "status": "error",
-                "barcode": barcode,
-                "error": error,
-                "message": f"Failed to look up barcode {barcode}",
-            }
-        
-        assert response is not None
-        try:
-            data = response.json()
-            
-            if data.get("status") == 0:
-                return {
-                    "status": "not_found",
-                    "barcode": barcode,
-                    "message": "Product not found in Open Food Facts",
-                }
-
-            product = data.get("product", {})
-            return {
-                "status": "found",
-                "product_name": product.get("product_name", "Unknown"),
-                "barcode": product.get("code", barcode),
-                **_package_fields(product),
-                "calories_per_100g": product.get("nutriments", {}).get(
-                    "energy-kcal_100g"
-                ),
-                "protein_per_100g": product.get("nutriments", {}).get(
-                    "proteins_100g"
-                ),
-                "fat_per_100g": product.get("nutriments", {}).get("fat_100g"),
-                "carbs_per_100g": product.get("nutriments", {}).get(
-                    "carbohydrates_100g"
-                ),
-                "image_url": product.get("image_url"),
-            }
-        except Exception as e:
-            return {
-                "status": "error",
-                "error": str(e),
-                "message": f"Failed to parse response for barcode {barcode}",
-            }
 
     def _search_by_query(query: str) -> dict[str, Any]:
         """Search for products by name."""

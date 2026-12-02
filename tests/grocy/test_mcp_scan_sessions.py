@@ -48,9 +48,9 @@ class TestScanSessions:
             product_ids += [scanned, skipped]
             added = await call_tool("add_product_barcode", barcode=code, product_id=scanned)
             assert added.get("status") == "success", added
-            for pid, amount in ((scanned, 3.0), (skipped, 2.0)):
+            for pid, amount, location in ((scanned, 3.0, counted), (skipped, 2.0, counted), (scanned, 4.0, other)):
                 purchase = await call_tool(
-                    "purchase_product", product_id=pid, amount=amount, location_id=int(counted["id"])
+                    "purchase_product", product_id=pid, amount=amount, location_id=int(location["id"])
                 )
                 assert purchase.get("status") == "success", purchase
 
@@ -66,6 +66,7 @@ class TestScanSessions:
                 (unknown, 1, None),
             }
 
+            await _post(scan_api, f"sessions/{sid}/lines", {"barcode": unknown, "label": " cranberries "})
             still_open = await call_tool("get_scan_session")
             assert still_open["open_sessions"] == [
                 {"session_id": sid, "location_name": counted["name"]}
@@ -82,7 +83,8 @@ class TestScanSessions:
             assert (line["product_id"], line["packages"], line["counted"], line["current"], line["change"]) == (
                 scanned, 2, 2.0, 3.0, -1.0
             )
-            assert summary["unknown_barcodes"] == [{"barcode": unknown, "count": 1}]
+            assert summary["unknown_barcodes"] == [{"barcode": unknown, "count": 1, "label": "cranberries"}]
+            assert line["elsewhere"] == [{"location_name": other["name"], "amount": 4.0}]
             assert skipped in [p["product_id"] for p in summary["not_scanned"]]
 
             wrong = await call_tool(
@@ -163,6 +165,11 @@ class TestScanSessions:
         assert scan_sessions.get_session(first["id"]) is None
         assert scan_sessions.get_session(second["id"]) is not None
         assert scan_sessions.get_session(elsewhere["id"]) is not None
+
+    @pytest.mark.asyncio
+    async def test_off_hint_for_a_misread_barcode(self, scan_api):
+        res = await scan_api.get("off/4000000000001")  # wrong check digit: no lookup
+        assert res.json()["status"] == "invalid_barcode"
 
     @pytest.mark.asyncio
     async def test_scanner_page_is_served(self, scan_api):

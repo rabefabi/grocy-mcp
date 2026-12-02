@@ -22,10 +22,17 @@ def summarize(client: GrocyClient, session: dict[str, Any]) -> dict[str, Any]:
     products = {int(p["id"]): p for p in client.get("/api/objects/products")}
     unit_names = names_by_id(client.get("/api/objects/quantity_units"))
 
+    location_names = names_by_id(client.get("/api/objects/locations"))
     current: dict[int, float] = {}
-    for e in client.get(f"/api/stock/locations/{loc_id}/entries"):
-        pid = int(e["product_id"])
-        current[pid] = current.get(pid, 0.0) + float(e.get("amount") or 0)
+    elsewhere: dict[int, dict[str, float]] = {}
+    for e in client.get("/api/objects/stock"):
+        pid, amount = int(e["product_id"]), float(e.get("amount") or 0)
+        if int(e["location_id"]) == loc_id:
+            current[pid] = current.get(pid, 0.0) + amount
+        else:
+            name = location_names.get(e["location_id"]) or str(e["location_id"])
+            elsewhere.setdefault(pid, {})
+            elsewhere[pid][name] = elsewhere[pid].get(name, 0.0) + amount
 
     lines: dict[int, dict[str, Any]] = {}
     unknown: list[dict[str, Any]] = []
@@ -34,7 +41,9 @@ def summarize(client: GrocyClient, session: dict[str, Any]) -> dict[str, Any]:
             continue  # set to 0 on the page: left out, like a product not scanned
         pid = item["product_id"]
         if pid is None:
-            unknown.append({"barcode": item["barcode"], "count": item["count"]})
+            unknown.append(
+                {"barcode": item["barcode"], "count": item["count"], "label": item["label"]}
+            )
             continue
         line = lines.setdefault(
             pid,
@@ -48,6 +57,11 @@ def summarize(client: GrocyClient, session: dict[str, Any]) -> dict[str, Any]:
                 "unit_name": item["unit_name"],
             },
         )
+        if pid in elsewhere:
+            line["elsewhere"] = [
+                {"location_name": name, "amount": round(amount, 6)}
+                for name, amount in sorted(elsewhere[pid].items())
+            ]
         if item["barcode"]:
             line["barcodes"].append(item["barcode"])
         if item["amount"] is None:
@@ -119,9 +133,13 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             entered_amount (true when the user typed the amount in the stock
             unit), counted, current, change, unit_name; amounts in the
             product's stock unit; counted is null with an issue when a
-            package size is unknown), unknown_barcodes ({barcode, count}), not_scanned (products Grocy
-            lists in the location that were not scanned: gone, or skipped?
-            Ask the user).
+            package size is unknown; elsewhere lists the product's stock in
+            other locations: if the user moved it here, set it to 0 there
+            too, or the stock counts twice), unknown_barcodes ({barcode,
+            count, label: the user's name hint, may be empty}), not_scanned
+            (products Grocy lists in the location that were not scanned:
+            gone, or skipped? Ask the user). Lines the user set to 0 on the
+            page are left out.
         """
         if session_id:
             session = scan_sessions.get_session(session_id)

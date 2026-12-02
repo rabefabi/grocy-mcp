@@ -9,9 +9,10 @@ location: starting a new one replaces the old one.
 
 A session holds lines, keyed ``b:<barcode>`` for a scanned barcode or
 ``p:<product id>`` for a product picked by name. Each line has ``count``,
-the number of packages (fractions for opened ones), and optionally
-``amount``, the total in the product's stock unit, which then wins over
-``count``.
+the number of packages (fractions for opened ones), optionally ``amount``,
+the total in the product's stock unit, which then wins over ``count``, and
+optionally ``label``, a name the user typed to tell unknown barcodes apart
+(only a hint: the barcode stays the key).
 """
 
 from __future__ import annotations
@@ -25,10 +26,12 @@ from importlib.resources import files
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse
 
 from .config import get_settings
+from .tools.openfoodfacts import lookup_barcode
 from .utils.barcodes import barcode_key, clean_barcode
 from .utils.shape import names_by_id
 from .utils.units import Factors, conversion_factors, convert
@@ -41,6 +44,7 @@ if TYPE_CHECKING:
 log = logging.getLogger("grocy_mcp")
 
 _lock = threading.Lock()
+_off_cache: dict[str, dict[str, Any]] = {}
 
 
 def _path() -> Path:
@@ -109,12 +113,14 @@ def update_line(
     delta: float = 0,
     count: float | None = None,
     amount: float | None = None,
+    label: str | None = None,
     remove: bool = False,
 ) -> dict[str, Any] | None:
     """Change one line of an open session. None if there is no such open session.
 
     delta adds packages; count sets the packages and clears the amount;
-    amount sets the total in the stock unit; remove drops the line. A line
+    amount sets the total in the stock unit; label sets the user's name
+    hint (empty clears it); remove drops the line. A line
     at 0 stays (the page greys it out) but is left out of the summary.
     """
     code = clean_barcode(barcode)
@@ -130,7 +136,9 @@ def update_line(
         if session is None or session.get("closed_at"):
             return None
         line = session["lines"].get(key) or {**line, "count": 0.0, "amount": None}
-        if amount is not None:
+        if label is not None:
+            line["label"] = label.strip() or None
+        elif amount is not None:
             line["amount"] = float(amount)
         elif count is not None:
             line["count"], line["amount"] = float(count), None
@@ -209,7 +217,7 @@ def resolve_lines(client: GrocyClient, session: dict[str, Any]) -> list[dict[str
     """The session's lines with product, stock unit and stock amount.
 
     Each line: key, barcode, product_id, product_name (None for an unknown
-    barcode), count, amount, unit_name, per_package and stock_amount (the
+    barcode), count, amount, label, unit_name, per_package and stock_amount (the
     line in the stock unit; None when the package size is unknown).
     """
     barcodes = {
@@ -235,6 +243,7 @@ def resolve_lines(client: GrocyClient, session: dict[str, Any]) -> list[dict[str
             "product_name": product.get("name") if product else None,
             "count": line["count"],
             "amount": line["amount"],
+            "label": line.get("label"),
             "unit_name": None,
             "per_package": None,
             "stock_amount": None,
@@ -270,6 +279,19 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
     async def scan_products(request: Request) -> JSONResponse:
         return JSONResponse(_names(client.get("/api/objects/products")))
 
+    @mcp.custom_route("/scan/api/off/{barcode}", methods=["GET"])
+    async def scan_off(request: Request) -> JSONResponse:
+        """Name, brand and package size from Open Food Facts, for unknown barcodes."""
+        barcode = clean_barcode(request.path_params["barcode"])
+        if barcode not in _off_cache:
+            found = await run_in_threadpool(lookup_barcode, barcode)
+            if found.get("status") not in ("found", "not_found", "invalid_barcode"):
+                return JSONResponse({"status": "unavailable"})  # not cached: retry later
+            _off_cache[barcode] = {
+                k: found.get(k) for k in ("status", "product_name", "brands", "quantity")
+            }
+        return JSONResponse(_off_cache[barcode])
+
     @mcp.custom_route("/scan/api/sessions", methods=["POST"])
     async def scan_start(request: Request) -> JSONResponse:
         body = await request.json()
@@ -289,7 +311,7 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
 
     @mcp.custom_route("/scan/api/sessions/{session_id}/lines", methods=["POST"])
     async def scan_line(request: Request) -> JSONResponse:
-        """Body: barcode or product_id, and one of delta (+1/-1), count, amount, remove."""
+        """Body: barcode or product_id, and one of delta (+1/-1), count, amount, label, remove."""
         body = await request.json()
         try:
             delta = float(body.get("delta") or 0)
@@ -305,6 +327,7 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             delta=delta,
             count=count,
             amount=amount,
+            label=None if body.get("label") is None else str(body["label"]),
             remove=bool(body.get("remove")),
         )
         if session is None:

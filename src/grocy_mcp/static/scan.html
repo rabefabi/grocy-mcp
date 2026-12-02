@@ -28,6 +28,17 @@
   li .pm { width: 44px; padding: 8px 0; }
   li.flash { background: #2e7d3222; }
   li.zero { opacity: .45; }
+  li .hint { color: var(--warn); font-size: .85rem; overflow-wrap: anywhere; }
+  #flash { position: fixed; inset: 0; background: var(--accent); opacity: 0; pointer-events: none; z-index: 10; }
+  #flash.on { animation: flash .5s ease-out; }
+  #flash.unknown { background: var(--warn); }
+  @keyframes flash { from { opacity: .7; } to { opacity: 0; } }
+  #toast { position: fixed; left: 12px; right: 12px; top: 12px; z-index: 11; padding: 14px 16px; border-radius: 12px;
+    background: #000c; color: #fff; font-size: 1.15rem; font-weight: 600; text-align: center; pointer-events: none;
+    opacity: 0; transition: opacity .3s; }
+  #toast.on { opacity: 1; transition: none; }
+  dialog .label { margin-bottom: 12px; }
+  dialog .label input { font-size: 1rem; text-align: left; }
   dialog .quick span { align-self: center; color: var(--muted); font-size: .85rem; }
   dialog { border: 1px solid #8886; border-radius: 12px; padding: 16px; width: min(92vw, 420px); background: Canvas; color: CanvasText; }
   dialog h2 { font-size: 1.05rem; margin: 0 0 12px; overflow-wrap: anywhere; }
@@ -43,6 +54,8 @@
 </style>
 </head>
 <body>
+<div id="flash"></div>
+<div id="toast"></div>
 <h1>Grocy scanner</h1>
 
 <section id="start">
@@ -81,6 +94,9 @@
 <dialog id="qty">
   <form method="dialog" id="qtyForm">
     <h2 id="qtyTitle"></h2>
+    <div class="label" id="labelRow">
+      <input id="labelValue" autocomplete="off" placeholder="Name hint, e.g. cranberries">
+    </div>
     <div class="modes">
       <label><input type="radio" name="mode" value="count" checked> Packages</label>
       <label id="unitMode"><input type="radio" name="mode" value="amount"> <span id="unitName"></span></label>
@@ -106,6 +122,7 @@
 const base = location.pathname.replace(/\/?$/, "/") + "api/";
 const $ = (id) => document.getElementById(id);
 let session = null, detector = null, stream = null, pausedUntil = 0, products = [], editing = null;
+const off = {};  // barcode -> Open Food Facts hint, fetched once per barcode
 
 async function api(path, body) {
   const res = await fetch(base + path, body === undefined ? {} : {
@@ -119,7 +136,34 @@ async function api(path, body) {
 const fmt = (n) => Number(n).toLocaleString(undefined, { maximumFractionDigits: 2 });
 const parse = (s) => Number(String(s).trim().replace(",", "."));
 const ident = (l) => (l.barcode ? { barcode: l.barcode } : { product_id: l.product_id });
-const label = (l) => l.product_name || "Unknown barcode";
+const label = (l) => l.product_name || l.label || offName(l.barcode) || "Unknown barcode";
+
+function offName(barcode) {
+  const o = off[barcode];
+  return o?.status === "found" ? [o.product_name, o.brands, o.quantity].filter(Boolean).join(" · ") : null;
+}
+
+// Look up unknown barcodes in Open Food Facts in the background; re-render when an answer arrives.
+async function lookupUnknown() {
+  for (const l of session.lines) {
+    if (l.product_name || !l.barcode || l.barcode in off) continue;
+    off[l.barcode] = null;
+    try {
+      const o = await api(`off/${encodeURIComponent(l.barcode)}`);
+      if (o.status === "unavailable") { delete off[l.barcode]; continue; }
+      off[l.barcode] = o;
+    } catch { delete off[l.barcode]; continue; }
+    render();
+  }
+}
+
+function hintText(l) {
+  if (l.product_name || !l.barcode) return "";
+  const o = off[l.barcode];
+  const source = o === undefined || o === null ? "looking up…"
+    : o.status === "found" ? `Open Food Facts: ${offName(l.barcode)}` : "not in Open Food Facts: tap to name it";
+  return `Not in Grocy · ${source}`;
+}
 const qtyText = (l) => (l.amount != null ? `${fmt(l.amount)} ${l.unit_name || ""}`.trim()
   : !l.per_package && l.unit_name ? `${fmt(l.count)} ?` : fmt(l.count));  // ?: tap to enter the amount
 
@@ -137,12 +181,13 @@ function render(highlight) {
     const li = document.createElement("li");
     const zero = !(l.amount != null ? l.amount : l.count);
     li.className = [l.key === highlight && "flash", zero && "zero"].filter(Boolean).join(" ");
-    li.innerHTML = `<div class="grow"><div class="name"></div><div class="code"></div></div>
+    li.innerHTML = `<div class="grow"><div class="name"></div><div class="code"></div><div class="hint"></div></div>
       <button class="pm" aria-label="Minus one">−</button><button class="qty" aria-label="Edit quantity"></button><button class="pm" aria-label="Plus one">+</button>`;
     const name = li.querySelector(".name");
     name.textContent = label(l);
     name.classList.toggle("unknown", !l.product_name);
     li.querySelector(".code").textContent = l.barcode || "no barcode";
+    li.querySelector(".hint").textContent = hintText(l);
     li.querySelector(".qty").textContent = qtyText(l);
     const [minus, qty, plus] = li.querySelectorAll("button");
     minus.onclick = () => step(l, -1);
@@ -156,6 +201,7 @@ async function send(target, change, key) {
   try {
     session = await api(`sessions/${session.id}/lines`, { ...target, ...change });
     render(key);
+    lookupUnknown();
     return session.lines.find((l) => l.key === key);
   } catch (e) { status(`Error: ${e.message}`); }
 }
@@ -174,13 +220,29 @@ async function scanned(barcode) {
   const key = `b:${barcode}`;
   const known = session.lines.find((l) => l.key === key);
   const line = known ? await step(known, 1) : await send({ barcode }, { delta: 1 }, key);
-  if (line) status(`${label(line)} ${barcode} → ${qtyText(line)}`);
+  if (line) {
+    status(`${label(line)} ${barcode} → ${qtyText(line)}`);
+    toast(`${line.product_name ? "" : "? "}${label(line)} → ${qtyText(line)}`, !line.product_name);
+  }
+}
+
+let toastTimer;
+function toast(text, unknown) {
+  $("toast").textContent = text;
+  $("toast").classList.add("on");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => $("toast").classList.remove("on"), 1500);
+  const f = $("flash");
+  f.classList.toggle("unknown", !!unknown);
+  f.classList.remove("on"); void f.offsetWidth; f.classList.add("on");
 }
 
 function openQty(line) {
   editing = line;
   $("qty").returnValue = "";
   $("qtyTitle").textContent = label(line);
+  $("labelRow").hidden = !!line.product_name;
+  $("labelValue").value = line.label || "";
   $("unitName").textContent = line.unit_name || "";
   $("unitMode").hidden = !line.unit_name;
   // Without a package size, packages cannot be converted: ask for the amount.
@@ -225,6 +287,10 @@ $("qty").onclose = async () => {
   const v = parse($("qtyValue").value);
   if (!Number.isFinite(v) || v < 0) { status("Not a number"); return; }
   const change = $("qtyForm").mode.value === "amount" ? { amount: v } : { count: v };
+  const newLabel = $("labelValue").value.trim();
+  if (!editing.product_name && newLabel !== (editing.label || "")) {
+    await send(ident(editing), { label: newLabel }, editing.key);
+  }
   await send(ident(editing), change, editing.key);
 };
 
@@ -237,8 +303,6 @@ function feedback() {
     o.frequency.value = 1200; g.gain.value = 0.1;
     o.connect(g).connect(audio.destination); o.start(); o.stop(audio.currentTime + 0.08);
   } catch {}
-  $("camera").classList.add("hit");
-  setTimeout(() => $("camera").classList.remove("hit"), 300);
 }
 
 async function startCamera() {
@@ -287,10 +351,18 @@ async function begin(s) {
   localStorage.setItem("scanSession", s.id);
   show("scan");
   render();
+  lookupUnknown();
+  document.addEventListener("click", unlockAudio, { once: true });  // resumed session: first tap
   await startCamera();
 }
 
+// Browsers allow sound only after a tap: create the audio context here.
+function unlockAudio() {
+  try { audio ??= new AudioContext(); audio.resume(); } catch {}
+}
+
 $("startBtn").onclick = async () => {
+  unlockAudio();
   try { await begin(await api("sessions", { location_id: Number($("location").value) })); }
   catch (e) { alert(e.message); }
 };
