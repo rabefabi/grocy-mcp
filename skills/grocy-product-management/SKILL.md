@@ -340,6 +340,7 @@ If barcode or query returns no results:
 ## Integration with Other Skills
 
 - **grocy-inventory-management**: After creating product, add stock there
+- **grocy-inventory-count**: Barcodes scanned on the scanner page during an inventory
 - **grocy-recipe-import**: May need to create products for recipe ingredients
 - **grocy-shopping-list**: Products must exist before adding to shopping list
 - **grocy-household-profile**: Provides default locations, units, groups
