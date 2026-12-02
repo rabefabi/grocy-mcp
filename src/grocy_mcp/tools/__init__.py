@@ -9,7 +9,16 @@ if TYPE_CHECKING:
 
     from ..client import GrocyClient
 
-from . import inventory, lookups, meal_plans, openfoodfacts, products, recipes, shopping
+from . import (
+    inventory,
+    lookups,
+    meal_plans,
+    openfoodfacts,
+    products,
+    receipts,
+    recipes,
+    shopping,
+)
 
 
 def register_all(mcp: FastMCP, client: GrocyClient) -> None:
@@ -21,3 +30,4 @@ def register_all(mcp: FastMCP, client: GrocyClient) -> None:
     shopping.register(mcp, client)
     recipes.register(mcp, client)
     meal_plans.register(mcp, client)
+    receipts.register(mcp, client)

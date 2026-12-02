@@ -1,8 +1,26 @@
 # Grocy MCP Server
 
-An MCP server that exposes Grocy as tools for AI agents, shipped as a Home Assistant add-on and as a standalone container. This glossary fixes the words used for versions and releases.
+An MCP server that exposes Grocy as tools for AI agents, shipped as a Home Assistant add-on and as a standalone container. This glossary fixes the words used for shopping and for versions and releases.
 
 ## Language
+
+### Shopping
+
+**Receipt**:
+The record a store issues for one shopping trip, listing its **Receipt lines** and the total. Usually a PDF (REWE calls it eBon).
+_Avoid_: Bill, invoice, Rechnung
+
+**Receipt line**:
+One entry on a **Receipt**: the printed text, an amount or weight, and a price. Deposit, service fee and discount lines are receipt lines too, but name no product.
+_Avoid_: Item, position
+
+**Receipt import**:
+Booking the product **Receipt lines** of one **Receipt** as purchases into Grocy stock. It never consumes stock.
+_Avoid_: Receipt scan, sync
+
+**Receipt alias**:
+The text a store prints for a product on its **Receipts**, remembered with that product so later **Receipt lines** resolve to it without asking.
+_Avoid_: Mapping, short name, Bon-Kürzel
 
 ### Versioning
 

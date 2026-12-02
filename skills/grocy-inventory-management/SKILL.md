@@ -8,7 +8,8 @@ description: >
   mark items as opened, or check what's about to expire. Also trigger when the
   user says "I just went shopping", "what's in my fridge", "what's expiring",
   "I used the milk", "I opened the yogurt", "I moved the chicken to the
-  fridge", or discusses any stock management.
+  fridge", or discusses any stock management. When the user has a receipt
+  (eBon, PDF or photo of a receipt), use grocy-receipt-import instead.
   For creating new products, use the grocy-product-management skill instead.
   For recipe-related searches, use the grocy-recipe-discovery skill.
 ---
@@ -18,7 +19,7 @@ description: >
 Help the user track what they have on hand and manage consumption. This skill covers three workflows:
 
 - Pantry visibility — "What's in my fridge?"
-- Log purchases — "I just went shopping"
+- Log purchases — "I just went shopping" (with a receipt — eBon, PDF or photo — use **grocy-receipt-import** instead)
 - Consume products — "I used the milk"
 
 ## Before You Start
@@ -41,11 +42,11 @@ All interactions with Grocy go through MCP tools — never call raw API endpoint
 ### Stock Queries
 
 - `get_stock(location_name=..., product_name=..., product_group_name=...)` — list what is in stock, optionally filtered by location, product and product group (each by name or `*_id`; the filters combine). Use the product filter for "how much milk do I have?" and the product group filter for "what dairy do I have?". Returns `{total, items}`, sorted by product name; `limit` and `offset` page through the rows, and `total` counts all matching rows, so `total` larger than `len(items)` means there are more pages. Each item is one flat row per product and location: `product_id`, `product_name`, `location_id`, `location_name`, `amount` (summed over the stock entries), `amount_opened`, `best_before_date` (the earliest), `qu_id` and `unit_name`. With a location filter that is one row per product; without it, a product stored in two locations appears twice.
-- `get_stock(status="expiring")` / `get_stock(status="expired")` — the same rows, limited to products Grocy reports as due soon, or as past their best-before or expiration date. **Use this for "what's about to expire?" queries.**
+- `get_stock(status="expiring")` / `get_stock(status="expired")` — the same rows, limited to the stock due soon (from today to today plus Grocy's due-soon days, 5 by default) or past its best-before or expiration date. Only the stock entries with that status count: a product with an expired pack in the fridge and a fresh one in the pantry lists only the fridge row, with the expired amount. **Use this for "what's about to expire?" queries.**
 
 ### Stock Operations
 
-- `purchase_product(product_name=..., product_id=..., amount=..., best_before_date=..., location_name=..., location_id=..., price=...)` — log a purchase. Creates a stock entry with expiry date.
+- `purchase_product(product_name=..., product_id=..., amount=..., best_before_date=..., location_name=..., location_id=..., price=..., note=..., store_name=...)` — log a purchase. Creates a stock entry with expiry date; without `best_before_date` and location the product's defaults apply. `amount` and `price` (per unit) are in the product's stock unit. `note` lands on the stock entry (e.g. the variety). `store_name` is where it was bought: matched exactly ignoring case, created if new (`store_created: true` in the result), so use one consistent name per store.
 - `consume_product(product_name=..., product_id=..., amount=..., spoiled=...)` — log consumption or waste. If `spoiled=True`, records as waste rather than regular consumption.
 - `open_product(product_name=..., product_id=..., amount=...)` — mark a product as opened. Triggers the "days after open" countdown if configured on the product.
 - `transfer_product(product_name=..., product_id=..., amount=..., from_location=..., to_location=...)` — move stock from one location to another (locations by name or ID). Use it when the user moves food, e.g. from the freezer to the fridge to thaw; don't consume and re-purchase, which would lose the original dates.
@@ -80,6 +81,8 @@ Example response format:
 For "what's expiring soon?" queries, use `get_stock(status="expiring")` (and `status="expired"` for what is already past its date).
 
 ## Workflow: Log a Grocery Haul
+
+With a receipt (eBon, PDF or photo of the receipt), use **grocy-receipt-import**: it books every line with price and store and reduces the shopping list. The steps below are for a haul the user tells you about without a receipt.
 
 **Log Purchases**
 
@@ -203,7 +206,7 @@ get_stock(status="expiring")  # Confirm expiring items flagged correctly
 | "Show me everything" | `get_stock()` (no filter) |
 | "What's about to expire?" | `get_stock(status="expiring")` |
 | "What has gone off?" | `get_stock(status="expired")` |
-| "I bought groceries" | Multiple `purchase_product()` calls |
+| "I bought groceries" | With a receipt: grocy-receipt-import. Otherwise multiple `purchase_product()` calls |
 | "I used [item]" | `consume_product(product_name="[item]")` |
 | "I threw out [item]" | `consume_product(product_name="[item]", spoiled=True)` |
 | "I opened [item]" | `open_product(product_name="[item]")` |
@@ -213,7 +216,7 @@ get_stock(status="expiring")  # Confirm expiring items flagged correctly
 
 ### Product Not Found
 
-If `purchase_product()` or `consume_product()` returns a "product not found" error:
+The stock operations accept a product name only when it matches exactly or nearly: "oat" does not become "Oat milk". If `purchase_product()`, `consume_product()`, `open_product()` or `transfer_product()` returns an error with `matches`:
 
 ```json
 {

@@ -19,6 +19,7 @@ from ..utils.resolve import (
     resolve_object,
 )
 from ..utils.shape import names_by_id
+from ..utils.stores import resolve_or_create_store
 
 if TYPE_CHECKING:
     from mcp.server.fastmcp import FastMCP
@@ -212,6 +213,8 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         price: float | None = None,
         location_id: int | None = None,
         location_name: str = "",
+        note: str = "",
+        store_name: str = "",
     ) -> dict[str, Any]:
         """
         Log a product purchase (add stock).
@@ -232,9 +235,15 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             location_id: Storage location ID; if given with location_name, both
                          must name the same location
             location_name: Storage location name (e.g., "Fridge")
+            note: Note on the new stock entry, e.g. the brand or variety
+            store_name: Store the product was bought in (a Grocy shopping
+                        location). Matched exactly, ignoring case; a store
+                        that does not exist yet is created.
 
         Returns:
-            status and result (Grocy's booking log).
+            status and result (Grocy's booking log). With store_name also
+            store ({id, name}) and store_created (true if this call created
+            the store).
         """
         resolved_product = resolve_object(
             client,
@@ -269,10 +278,19 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             body["price"] = price
         if location_id is not None:
             body["location_id"] = location_id
+        if note:
+            body["note"] = note
 
         try:
+            store = resolve_or_create_store(client, store_name) if store_name.strip() else None
+            if store is not None:
+                body["shopping_location_id"] = store["id"]
             result = client.post(f"/api/stock/products/{product_id}/add", body)
-            return {"status": "success", "result": result}
+            response: dict[str, Any] = {"status": "success", "result": result}
+            if store is not None:
+                response["store"] = {"id": store["id"], "name": store["name"]}
+                response["store_created"] = store["created"]
+            return response
         except Exception as e:
             log.error("Failed to purchase product %s: %s", product_id, e)
             return {"status": "error", "error": str(e)}
