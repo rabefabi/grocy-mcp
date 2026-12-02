@@ -300,13 +300,14 @@ class TestGetStockPaging:
 class TestGetStockStatus:
     @pytest.mark.asyncio
     async def test_expiring_and_expired(
-        self, call_tool, api_delete, create_product_api, name_factory
+        self, call_tool, api_get, api_delete, create_product_api, name_factory
     ):
         today = date.today()
+        due_soon_days = int(api_get("/api/user/settings")["stock_due_soon_days"])
         dates = {
-            "expiring": (today + timedelta(days=1)).isoformat(),
+            "expiring": (today + timedelta(days=due_soon_days)).isoformat(),
             "expired": (today - timedelta(days=1)).isoformat(),
-            "fresh": (today + timedelta(days=300)).isoformat(),
+            "fresh": (today + timedelta(days=due_soon_days + 1)).isoformat(),
         }
         product_ids: dict[str, int] = {}
 
@@ -337,3 +338,41 @@ class TestGetStockStatus:
         finally:
             for product_id in product_ids.values():
                 api_delete(f"/api/objects/products/{product_id}")
+
+    @pytest.mark.asyncio
+    async def test_status_filters_stock_entries_not_products(
+        self, call_tool, api_get, api_delete, create_product_api, name_factory
+    ):
+        locations = api_get("/api/objects/locations")
+        if len(locations) < 2:
+            pytest.skip("Two storage locations required; seed data required")
+        main, other = locations[0], locations[1]
+        today = date.today()
+        product_id = int(create_product_api(name_factory("mixed-dates"))["id"])
+        try:
+            for amount, days, location in (
+                (1.0, -3, main),
+                (2.0, 700, main),
+                (4.0, 700, other),
+            ):
+                purchase = await call_tool(
+                    "purchase_product",
+                    product_id=product_id,
+                    amount=amount,
+                    best_before_date=(today + timedelta(days=days)).isoformat(),
+                    location_id=int(location["id"]),
+                )
+                assert purchase.get("status") == "success", purchase
+
+            expired = await call_tool("get_stock", status="expired", product_id=product_id)
+            assert [
+                (r["location_name"], r["amount"], r["best_before_date"])
+                for r in expired["items"]
+            ] == [(main["name"], 1.0, (today - timedelta(days=3)).isoformat())]
+
+            expiring = await call_tool(
+                "get_stock", status="expiring", product_id=product_id
+            )
+            assert expiring == {"total": 0, "items": []}
+        finally:
+            api_delete(f"/api/objects/products/{product_id}")

@@ -5,13 +5,17 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
+import httpx
+
 from ..utils.annotations import DESTRUCTIVE, WRITE
 from ..utils.resolve import (
+    int_or_none,
     resolution_error,
     resolve_by_name,
     resolve_name_and_id,
     resolve_object,
 )
+from ..utils.shape import names_by_id
 
 if TYPE_CHECKING:
     from mcp.server.fastmcp import FastMCP
@@ -35,28 +39,120 @@ def _resolve_location(
 
 
 def _resolve_unit_id(client: GrocyClient, unit_name: str) -> dict[str, Any]:
-    units = client.get("/api/objects/quantity_units")
-    query = unit_name.strip().lower()
+    """Resolve a quantity unit by name.
 
-    # Some test instances may contain duplicate units differing only by case
-    # (e.g., Pack vs pack). In that case, select the lowest ID deterministically.
-    exact = [u for u in units if str(u.get("name", "")).strip().lower() == query]
-    if exact:
-        chosen = sorted(exact, key=lambda u: int(u.get("id", 0)))[0]
+    The exact spelling wins; otherwise a unique case-insensitive match. Units
+    that differ only by case (e.g. "Pack" and "pack") without an exact match
+    are reported as ambiguous instead of picking one.
+    """
+    units = client.get("/api/objects/quantity_units")
+    wanted = unit_name.strip()
+    same_case = [u for u in units if str(u.get("name", "")).strip() == wanted]
+    any_case = [
+        u for u in units if str(u.get("name", "")).strip().lower() == wanted.lower()
+    ]
+    for hits in (same_case, any_case):
+        if len(hits) == 1:
+            return {
+                "ok": True,
+                "id": int(hits[0]["id"]),
+                "name": hits[0].get("name"),
+                "confidence": "high",
+                "matches": [
+                    {"id": int(hits[0]["id"]), "name": hits[0].get("name"), "score": 1.0}
+                ],
+                "error": None,
+                "suggestion": None,
+            }
+    if any_case:
         return {
-            "ok": True,
-            "id": int(chosen["id"]),
-            "name": chosen.get("name"),
-            "confidence": "high",
+            "ok": False,
+            "id": None,
+            "name": None,
+            "confidence": "none",
             "matches": [
-                {"id": int(u.get("id", 0)), "name": u.get("name"), "score": 1.0}
-                for u in sorted(exact, key=lambda u: int(u.get("id", 0)))
+                {"id": int(u["id"]), "name": u.get("name"), "score": 1.0}
+                for u in sorted(any_case, key=lambda u: int(u["id"]))
             ],
-            "error": None,
-            "suggestion": None,
+            "error": f"Several quantity units are named '{unit_name}' apart from case",
+            "suggestion": "Use the exact spelling or the unit ID",
         }
 
     return resolve_by_name(units, unit_name, entity_label="quantity unit")
+
+
+def _resolve_unit(
+    client: GrocyClient, unit_name: str | None, unit_id: int | None
+) -> dict[str, Any]:
+    return resolve_name_and_id(
+        unit_name,
+        unit_id,
+        lambda name: _resolve_unit_id(client, name),
+        entity_label="quantity unit",
+    )
+
+
+def _resolve_product(
+    client: GrocyClient,
+    product_name: str | None,
+    product_id: int | None,
+    *,
+    entity_label: str = "product",
+    required: bool = False,
+) -> dict[str, Any]:
+    """Resolve a product for a write: only an exact or near-identical name."""
+    return resolve_object(
+        client,
+        "products",
+        product_name,
+        product_id,
+        entity_label=entity_label,
+        required=required,
+        strict=True,
+    )
+
+
+def _upsert_conversion(
+    client: GrocyClient,
+    from_qu_id: int,
+    to_qu_id: int,
+    factor: float,
+    product_id: int | None,
+) -> dict[str, Any]:
+    """Create a conversion, or replace the factor of the one for the same units.
+
+    Grocy keeps the inverse conversion in step on create and update.
+    """
+    params = {"query[]": f"product_id={product_id}"} if product_id is not None else None
+    existing = next(
+        (
+            c
+            for c in client.get("/api/objects/quantity_unit_conversions", params=params)
+            if int(c["from_qu_id"]) == from_qu_id
+            and int(c["to_qu_id"]) == to_qu_id
+            and c.get("product_id") == product_id
+        ),
+        None,
+    )
+    payload: dict[str, Any] = {
+        "from_qu_id": from_qu_id,
+        "to_qu_id": to_qu_id,
+        "factor": factor,
+    }
+    if product_id is not None:
+        payload["product_id"] = product_id
+    if existing is None:
+        created = client.post("/api/objects/quantity_unit_conversions", payload)
+        return {"status": "success", "conversion": created}
+    client.put(
+        f"/api/objects/quantity_unit_conversions/{int(existing['id'])}",
+        {"factor": factor},
+    )
+    return {
+        "status": "updated",
+        "conversion": {"id": int(existing["id"]), "product_id": product_id, **payload},
+        "previous_factor": existing["factor"],
+    }
 
 
 def register(mcp: FastMCP, client: GrocyClient) -> None:
@@ -76,16 +172,44 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         default_best_before_days: int = 0,
         calories: float | None = None,
         product_group_id: int | None = None,
+        parent_product_name: str = "",
+        parent_product_id: int | None = None,
+        description: str = "",
+        min_stock_amount: float | None = None,
+        purchase_to_stock_factor: float | None = None,
     ) -> dict[str, Any]:
         """
         Create a new Grocy product.
+
+        Before creating, search for similar products with get_products: a
+        product the household already has (a synonym, the dried form of a
+        fresh herb, another brand of the same thing) is usually the better
+        choice. Interchangeable varieties are one product with one barcode per
+        variety (add_product_barcode); a parent product only when stock or
+        price per variety matters.
 
         Uses sensible defaults when optional IDs are omitted:
         - default location from existing products (if available)
         - first quantity unit as fallback for stock/purchase/consume units
 
-        Location and units can be given by name or ID. When both are given
-        (e.g. location_name and location_id), they must name the same entity.
+        Location, units and the parent product can be given by name or ID.
+        When both are given (e.g. location_name and location_id), they must
+        name the same entity. The parent product's name must match exactly or
+        nearly.
+
+        Args:
+            min_stock_amount: Minimum stock in the stock unit; below it Grocy
+                lists the product as missing (e.g. 1 for "buy again when
+                empty").
+            purchase_to_stock_factor: Stock units in one purchase unit, e.g.
+                750 for a 750 g pack when stocked in g. Required in practice
+                when the purchase unit differs from the stock unit: Grocy
+                otherwise sets 1 purchase unit = 1 stock unit.
+
+        Returns:
+            status and product (Grocy's create response). warnings lists
+            each unit Grocy converts 1:1 to the stock unit, because no
+            factor was given; correct it with create_quantity_unit_conversion.
         """
         # Grocy API does not support query param - fetch all and filter client-side
         all_products = client.get("/api/objects/products")
@@ -114,18 +238,19 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         units = client.get("/api/objects/quantity_units")
         fallback_unit_id = int(units[0]["id"]) if units else None
 
+        resolved_parent = _resolve_product(
+            client, parent_product_name, parent_product_id, entity_label="parent product"
+        )
+        if not resolved_parent["ok"]:
+            return {"status": "error", **resolution_error(resolved_parent)}
+
         resolved_units: list[int | None] = []
         for unit_name, unit_id in (
             (qu_stock_name, qu_id_stock),
             (qu_purchase_name, qu_id_purchase),
             (qu_consume_name, qu_id_consume),
         ):
-            resolved = resolve_name_and_id(
-                unit_name,
-                unit_id,
-                lambda name: _resolve_unit_id(client, name),
-                entity_label="quantity unit",
-            )
+            resolved = _resolve_unit(client, unit_name, unit_id)
             if not resolved["ok"]:
                 return {"status": "error", **resolution_error(resolved)}
             resolved_units.append(resolved["id"])
@@ -143,6 +268,11 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             purchase_unit = stock_unit
         if consume_unit is None:
             consume_unit = stock_unit
+        if purchase_to_stock_factor is not None and purchase_unit == stock_unit:
+            return {
+                "status": "error",
+                "error": "purchase_to_stock_factor needs a purchase unit other than the stock unit",
+            }
 
         if resolved_location_id is None:
             products = client.get("/api/objects/products")
@@ -155,12 +285,6 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
                 None,
             )
             resolved_location_id = default_loc
-
-        warnings: list[str] = []
-        if default_best_before_days > 365:
-            warnings.append(
-                f"default_best_before_days={default_best_before_days} exceeds recommended maximum of 365 days"
-            )
 
         payload: dict[str, Any] = {
             "name": name,
@@ -176,11 +300,15 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             payload["calories"] = calories
         if product_group_id is not None:
             payload["product_group_id"] = product_group_id
+        if resolved_parent["id"] is not None:
+            payload["parent_product_id"] = int(resolved_parent["id"])
+        if description:
+            payload["description"] = description
+        if min_stock_amount is not None:
+            payload["min_stock_amount"] = min_stock_amount
 
-        response: dict[str, Any] = {}
         try:
             created = client.post("/api/objects/products", payload)
-            response = {"status": "success", "product": created}
         except Exception as exc:
             log.error("Failed to create product '%s': %s", name, exc)
             return {
@@ -188,10 +316,44 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
                 "error": str(exc),
                 "suggestion": "Check required fields and uniqueness constraints",
             }
-
+        result: dict[str, Any] = {"status": "success", "product": created}
+        product_id = int(created["created_object_id"])
+        warnings: list[str] = []
+        if purchase_to_stock_factor is not None:
+            try:
+                _upsert_conversion(
+                    client,
+                    int(purchase_unit),
+                    int(stock_unit),
+                    purchase_to_stock_factor,
+                    product_id,
+                )
+            except httpx.HTTPStatusError as exc:
+                warnings.append(f"Product created, but setting the factor failed: {exc}")
+        # Grocy converts each other unit of a new product 1:1 to the stock unit.
+        unit_names = names_by_id(units)
+        for conversion in client.get(
+            "/api/objects/quantity_unit_conversions",
+            params={"query[]": f"product_id={product_id}"},
+        ):
+            from_qu_id = int(conversion["from_qu_id"])
+            set_by_factor = purchase_to_stock_factor is not None and from_qu_id == int(
+                purchase_unit
+            )
+            if (
+                int(conversion["to_qu_id"]) == int(stock_unit)
+                and float(conversion["factor"]) == 1
+                and not set_by_factor
+            ):
+                warnings.append(
+                    f"Grocy set 1 {unit_names.get(from_qu_id)} = "
+                    f"1 {unit_names.get(stock_unit)} for this product. If that is "
+                    "wrong, correct it with create_quantity_unit_conversion "
+                    "(next time pass purchase_to_stock_factor)."
+                )
         if warnings:
-            response["warnings"] = warnings
-        return response
+            result["warnings"] = warnings
+        return result
 
     @mcp.tool(annotations=DESTRUCTIVE)
     def update_product(
@@ -200,19 +362,38 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         description: str | None = None,
         location_id: int | None = None,
         location_name: str | None = None,
+        parent_product_name: str | None = None,
         parent_product_id: int | None = None,
         default_best_before_days: int | None = None,
         calories: float | None = None,
         product_group_id: int | None = None,
+        min_stock_amount: float | None = None,
+        move_on_open: bool | None = None,
+        default_consume_location_name: str | None = None,
+        default_consume_location_id: int | None = None,
+        default_best_before_days_after_open: int | None = None,
     ) -> dict[str, Any]:
         """
         Update an existing Grocy product.
 
-        Only explicitly provided fields are sent to the API. When both
-        location_name and location_id are given, they must name the same
-        location.
+        Only explicitly provided fields are sent to the API. Locations and
+        the parent product can be given by name or ID; when both are given,
+        they must name the same entity.
+
+        Args:
+            parent_product_name: Parent product; its name must match exactly
+                or nearly.
+            parent_product_id: The same by ID.
+            min_stock_amount: Minimum stock in the stock unit; below it Grocy
+                lists the product as missing.
+            move_on_open: Move stock to the default consume location when it
+                is opened (e.g. from the pantry to the fridge).
+            default_consume_location_name: Where opened stock goes and where
+                consumption takes from first.
+            default_consume_location_id: The same by ID.
+            default_best_before_days_after_open: Days the product keeps once
+                opened; 0 leaves the best-before date unchanged on opening.
         """
-        warnings: list[str] = []
         payload: dict[str, Any] = {}
 
         if name is not None:
@@ -229,8 +410,30 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         if resolved["id"] is not None:
             payload["location_id"] = int(resolved["id"])
 
-        if parent_product_id is not None:
-            payload["parent_product_id"] = int(parent_product_id)
+        resolved = _resolve_location(
+            client, default_consume_location_name, default_consume_location_id
+        )
+        if not resolved["ok"]:
+            return {"status": "error", **resolution_error(resolved)}
+        if resolved["id"] is not None:
+            payload["default_consume_location_id"] = int(resolved["id"])
+
+        if min_stock_amount is not None:
+            payload["min_stock_amount"] = min_stock_amount
+        if move_on_open is not None:
+            payload["move_on_open"] = int(move_on_open)
+        if default_best_before_days_after_open is not None:
+            payload["default_best_before_days_after_open"] = int(
+                default_best_before_days_after_open
+            )
+
+        resolved = _resolve_product(
+            client, parent_product_name, parent_product_id, entity_label="parent product"
+        )
+        if not resolved["ok"]:
+            return {"status": "error", **resolution_error(resolved)}
+        if resolved["id"] is not None:
+            payload["parent_product_id"] = int(resolved["id"])
 
         if default_best_before_days is not None:
             if default_best_before_days < 0:
@@ -238,10 +441,6 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
                     "status": "error",
                     "error": "default_best_before_days cannot be negative",
                 }
-            if default_best_before_days > 365:
-                warnings.append(
-                    f"default_best_before_days={default_best_before_days} exceeds recommended maximum of 365 days"
-                )
             payload["default_best_before_days"] = int(default_best_before_days)
 
         if calories is not None:
@@ -259,10 +458,7 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
 
         try:
             updated = client.put(f"/api/objects/products/{product_id}", payload)
-            response: dict[str, Any] = {"status": "success", "product": updated}
-            if warnings:
-                response["warnings"] = warnings
-            return response
+            return {"status": "success", "product": updated}
         except Exception as exc:
             log.error("Failed to update product %s: %s", product_id, exc)
             return {
@@ -271,29 +467,62 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
                 "suggestion": "Verify product_id and updatable fields",
             }
 
-    @mcp.tool(annotations=WRITE)
+    @mcp.tool(annotations=DESTRUCTIVE)
     def create_quantity_unit_conversion(
-        from_qu_id: int,
-        to_qu_id: int,
         factor: float,
+        from_unit_name: str = "",
+        from_qu_id: int | None = None,
+        to_unit_name: str = "",
+        to_qu_id: int | None = None,
+        product_name: str = "",
         product_id: int | None = None,
     ) -> dict[str, Any]:
         """
-        Create a quantity-unit conversion.
+        Create or correct a quantity-unit conversion: 1 from unit = factor to units.
 
-        If product_id is omitted, this creates a global conversion.
+        Units and the product can be given by name or ID; a name and an ID
+        for the same entity must agree, and a product name must match
+        exactly or nearly. Without a product this creates a
+        global conversion. Example: bananas stocked in pieces but sold by
+        weight, about 6 per kg: from_unit_name="kg", to_unit_name="piece",
+        factor=6, product_name="Bananas".
+
+        If the product (or, without a product, the global table) already
+        has a conversion between these units, its factor is replaced. This
+        corrects the 1:1 conversion Grocy creates for a product whose
+        purchase or consume unit differs from its stock unit. Grocy keeps
+        the inverse conversion in step.
+
+        Returns:
+            status "success" with Grocy's create response, or status
+            "updated" with the conversion and its previous_factor.
         """
-        payload: dict[str, Any] = {
-            "from_qu_id": from_qu_id,
-            "to_qu_id": to_qu_id,
-            "factor": factor,
-        }
-        if product_id is not None:
-            payload["product_id"] = product_id
+        resolved_units: list[int] = []
+        for end, unit_name, unit_id in (
+            ("from", from_unit_name, from_qu_id),
+            ("to", to_unit_name, to_qu_id),
+        ):
+            resolved = _resolve_unit(client, unit_name, unit_id)
+            if not resolved["ok"]:
+                return {"status": "error", **resolution_error(resolved)}
+            if resolved["id"] is None:
+                return {
+                    "status": "error",
+                    "error": f"Either {end}_unit_name or {end}_qu_id is required",
+                }
+            resolved_units.append(int(resolved["id"]))
+        resolved_product = _resolve_product(client, product_name, product_id)
+        if not resolved_product["ok"]:
+            return {"status": "error", **resolution_error(resolved_product)}
 
         try:
-            created = client.post("/api/objects/quantity_unit_conversions", payload)
-            return {"status": "success", "conversion": created}
+            return _upsert_conversion(
+                client,
+                resolved_units[0],
+                resolved_units[1],
+                factor,
+                int_or_none(resolved_product["id"]),
+            )
         except Exception as exc:
             log.error("Failed to create conversion: %s", exc)
             return {

@@ -41,9 +41,17 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
     """Register lookup tools."""
 
     @mcp.tool(annotations=READ_ONLY)
-    def get_products(query: str = "", details: bool = False) -> list[dict[str, Any]]:
+    def get_products(
+        query: str = "",
+        details: bool = False,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> dict[str, Any]:
         """
         Search for products by name.
+
+        Products are sorted by name; limit and offset page through them.
+        To browse the whole catalog, page with a limit (e.g. 50).
 
         Args:
             query: Search term to filter products by name (case-insensitive).
@@ -51,9 +59,12 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             details: Also return each product's unit conversions. Narrow the
                      query first; details for every product make a large
                      response.
+            limit: Maximum number of products to return; all if omitted
+            offset: Number of products to skip before the first returned one
 
         Returns:
-            List of products with id, name, description, active,
+            {total, items}: total counts the matching products before
+            paging. items holds products with id, name, description, active,
             location_id, location_name, product_group_id, product_group_name,
             qu_id_stock, qu_stock_name, qu_id_purchase, qu_purchase_name,
             qu_id_consume, qu_consume_name, parent_product_id,
@@ -66,6 +77,8 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         """
         # Grocy API does not support query param on /api/objects/products
         # Fetch all and filter client-side
+        if offset < 0 or (limit is not None and limit < 0):
+            return {"error": "limit and offset must not be negative"}
         all_products = client.get("/api/objects/products")
         products = all_products
         if query:
@@ -73,9 +86,12 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             products = [
                 p for p in products if query_lower in (p.get("name") or "").lower()
             ]
-        shaped = shape_response(products, _PRODUCT_KEEP)
+        products = sorted(products, key=lambda p: (p.get("name") or "").casefold())
+        total = len(products)
+        end = None if limit is None else offset + limit
+        shaped = shape_response(products[offset:end], _PRODUCT_KEEP)
         if not shaped:
-            return shaped
+            return {"total": total, "items": shaped}
 
         product_names = names_by_id(all_products)
         location_names = names_by_id(client.get("/api/objects/locations"))
@@ -109,7 +125,7 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
                     for c in conversions
                     if c.get("product_id") in (None, product["id"])
                 ]
-        return shaped
+        return {"total": total, "items": shaped}
 
     @mcp.tool(annotations=READ_ONLY)
     def get_master_data() -> dict[str, list[dict[str, Any]]]:

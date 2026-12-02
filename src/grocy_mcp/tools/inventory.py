@@ -8,10 +8,16 @@ transferring items between storage locations.
 from __future__ import annotations
 
 import logging
+from datetime import date, timedelta
 from typing import TYPE_CHECKING, Any, Literal
 
 from ..utils.annotations import READ_ONLY, WRITE
-from ..utils.resolve import resolution_error, resolve_by_name, resolve_object
+from ..utils.resolve import (
+    int_or_none,
+    resolution_error,
+    resolve_by_name,
+    resolve_object,
+)
 from ..utils.shape import names_by_id
 
 if TYPE_CHECKING:
@@ -21,11 +27,27 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("grocy_mcp")
 
-# Lists of /api/stock/volatile that make up each get_stock status.
-_VOLATILE_LISTS = {
-    "expiring": ("due_products",),
-    "expired": ("overdue_products", "expired_products"),
-}
+
+def _status_filter(
+    client: GrocyClient, entries: list[dict[str, Any]], status: str
+) -> list[dict[str, Any]]:
+    """Keep the stock entries with that expiry status, as Grocy counts them.
+
+    expired: best-before date before today. expiring: from today to today
+    plus the user's due-soon days (Grocy's stock_due_soon_days setting).
+    """
+    today = date.today()
+    if status == "expired":
+        start, end = date.min, today - timedelta(days=1)
+    else:
+        days = int(client.get("/api/user/settings").get("stock_due_soon_days") or 0)
+        start, end = today, today + timedelta(days=days)
+    return [
+        e
+        for e in entries
+        if e.get("best_before_date")
+        and start.isoformat() <= e["best_before_date"][:10] <= end.isoformat()
+    ]
 
 
 def _stock_rows(
@@ -34,19 +56,15 @@ def _stock_rows(
     *,
     product_id: int | None = None,
     product_group_id: int | None = None,
-    product_ids: set[int] | None = None,
 ) -> list[dict[str, Any]]:
     """Sum stock entries into one flat row per product and location.
 
     amount_opened sums the opened entries; best_before_date is the earliest
-    one. qu_id is the product's stock unit. product_id, product_group_id and
-    product_ids keep only the entries of that product, product group or
-    set of products.
+    one. qu_id is the product's stock unit. product_id and product_group_id
+    keep only the entries of that product or product group.
     """
     if product_id is not None:
         entries = [e for e in entries if int(e["product_id"]) == product_id]
-    if product_ids is not None:
-        entries = [e for e in entries if int(e["product_id"]) in product_ids]
     if not entries:
         return []
     products = {p["id"]: p for p in client.get("/api/objects/products")}
@@ -92,10 +110,6 @@ def _stock_rows(
     return list(rows.values())
 
 
-def _int_or_none(value: Any) -> int | None:
-    return None if value is None else int(value)
-
-
 def register(mcp: FastMCP, client: GrocyClient) -> None:
     """Register inventory management tools."""
 
@@ -128,9 +142,11 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             product_group_name: Product group name (e.g., "Dairy")
             product_group_id: Product group ID; if given with
                               product_group_name, both must name the same group
-            status: "expiring" for products Grocy reports as due soon,
-                    "expired" for products past their best-before or
-                    expiration date. Use this for "what should we use up?"
+            status: "expiring" for stock due within Grocy's due-soon days
+                    (today included), "expired" for stock past its
+                    best-before or expiration date. Counts only the stock
+                    entries with that status. Use this for "what should we
+                    use up?"
             limit: Maximum number of rows to return; all rows if omitted
             offset: Number of rows to skip before the first returned row
 
@@ -170,20 +186,13 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             )
         else:
             raw = client.get("/api/objects/stock")
-        product_ids = None
         if status is not None:
-            volatile = client.get("/api/stock/volatile")
-            product_ids = {
-                int(entry["product_id"])
-                for key in _VOLATILE_LISTS[status]
-                for entry in volatile.get(key) or []
-            }
+            raw = _status_filter(client, raw, status)
         rows = _stock_rows(
             client,
             raw,
-            product_id=_int_or_none(resolved_product["id"]),
-            product_group_id=_int_or_none(resolved_group["id"]),
-            product_ids=product_ids,
+            product_id=int_or_none(resolved_product["id"]),
+            product_group_id=int_or_none(resolved_group["id"]),
         )
         rows.sort(
             key=lambda r: (
@@ -209,21 +218,23 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
 
         You can identify the product by name or ID. If neither location_id
         nor location_name is provided, the product's default location is used.
+        Amount and price refer to the product's stock unit.
 
         Args:
-            product_name: Product name (resolved to ID if provided)
+            product_name: Product name; it must match exactly or nearly,
+                          otherwise the result lists the candidate matches
             product_id: Product ID; if given with product_name, both must name
                         the same product
             amount: Quantity purchased
             best_before_date: Expected expiry date (YYYY-MM-DD)
                             If not provided, product's default is used
-            price: Optional purchase price
+            price: Optional purchase price per stock unit
             location_id: Storage location ID; if given with location_name, both
                          must name the same location
             location_name: Storage location name (e.g., "Fridge")
 
         Returns:
-            Confirmation with product name, amount added, location, and new stock level
+            status and result (Grocy's booking log).
         """
         resolved_product = resolve_object(
             client,
@@ -232,6 +243,7 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             product_id,
             entity_label="product",
             required=True,
+            strict=True,
         )
         if not resolved_product["ok"]:
             return resolution_error(resolved_product)
@@ -279,7 +291,8 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         than regular consumption.
 
         Args:
-            product_name: Product name (resolved to ID if provided)
+            product_name: Product name; it must match exactly or nearly,
+                          otherwise the result lists the candidate matches
             product_id: Product ID; if given with product_name, both must name
                         the same product
             amount: Quantity consumed
@@ -295,6 +308,7 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             product_id,
             entity_label="product",
             required=True,
+            strict=True,
         )
         if not resolved_product["ok"]:
             return resolution_error(resolved_product)
@@ -322,7 +336,8 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         if configured on the product.
 
         Args:
-            product_name: Product name
+            product_name: Product name; it must match exactly or nearly,
+                          otherwise the result lists the candidate matches
             product_id: Product ID; if given with product_name, both must name
                         the same product
             amount: Quantity opened (default 1)
@@ -337,6 +352,7 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             product_id,
             entity_label="product",
             required=True,
+            strict=True,
         )
         if not resolved_product["ok"]:
             return resolution_error(resolved_product)
@@ -365,7 +381,8 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         Useful for moving items from freezer to fridge for thawing, or organizing stock.
 
         Args:
-            product_name: Product name
+            product_name: Product name; it must match exactly or nearly,
+                          otherwise the result lists the candidate matches
             product_id: Product ID; if given with product_name, both must name
                         the same product
             amount: Quantity to transfer
@@ -382,6 +399,7 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             product_id,
             entity_label="product",
             required=True,
+            strict=True,
         )
         if not resolved_product["ok"]:
             return resolution_error(resolved_product)

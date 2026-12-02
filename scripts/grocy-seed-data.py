@@ -56,6 +56,11 @@ class GrocyClient:
         response.raise_for_status()
         return response.json() if response.content else None
 
+    def put(self, endpoint: str, data: dict) -> None:
+        """PUT request to Grocy API."""
+        response = self.client.put(f"{self.base_url}/api{endpoint}", json=data)
+        response.raise_for_status()
+
     def close(self):
         """Close the HTTP client."""
         self.client.close()
@@ -85,13 +90,16 @@ def seed_data(client: GrocyClient):
             print(f"  ✓ Created unit: {unit['name']}")
         except httpx.HTTPStatusError as e:
             if e.response.status_code == 400:
-                # Unit already exists, find it
-                all_units = client.get("/objects/quantity_units")
-                for existing in all_units:
-                    if existing["name"].strip().lower() == unit["name"].strip().lower():
-                        unit_ids[unit["name"]] = existing["id"]
-                        print(f"  → Unit exists: {unit['name']}")
-                        break
+                # Unit already exists, find it (exact name before other case)
+                matches = [
+                    u
+                    for u in client.get("/objects/quantity_units")
+                    if u["name"].strip().lower() == unit["name"].strip().lower()
+                ]
+                matches.sort(key=lambda u: u["name"] != unit["name"])
+                if matches:
+                    unit_ids[unit["name"]] = matches[0]["id"]
+                    print(f"  → Unit exists: {unit['name']}")
             else:
                 print(f"  ✗ Failed to create unit {unit['name']}: {e}", file=sys.stderr)
 
@@ -215,8 +223,15 @@ def seed_data(client: GrocyClient):
                 )
 
     # ── Product-specific unit conversions ───────────────────────────────
-    print("\n3b. Creating product-specific unit conversions...")
+    # Grocy creates a 1:1 conversion for each product whose purchase unit
+    # differs from its stock unit; set the real factors (Grocy keeps the
+    # inverse conversion in step).
+    print("\n3b. Setting product-specific unit conversions...")
     conversions = [
+        *(
+            {"product": name, "from_qu": "kg", "to_qu": "g", "factor": 1000}
+            for name in ("Minced beef", "Chicken breast", "Rice")
+        ),
         # 1 pack butter = 250g
         {
             "product": "Butter",
@@ -248,31 +263,41 @@ def seed_data(client: GrocyClient):
             print(f"  ✗ Skipping conversion for {conv['product']} (missing IDs)")
             continue
 
+        existing = next(
+            (
+                c
+                for c in client.get("/objects/quantity_unit_conversions")
+                if c.get("product_id") == int(product_id)
+                and int(c["from_qu_id"]) == int(from_qu_id)
+                and int(c["to_qu_id"]) == int(to_qu_id)
+            ),
+            None,
+        )
         try:
-            client.post(
-                "/objects/quantity_unit_conversions",
-                {
-                    "product_id": product_id,
-                    "from_qu_id": from_qu_id,
-                    "to_qu_id": to_qu_id,
-                    "factor": conv["factor"],
-                },
-            )
+            if existing is None:
+                client.post(
+                    "/objects/quantity_unit_conversions",
+                    {
+                        "product_id": product_id,
+                        "from_qu_id": from_qu_id,
+                        "to_qu_id": to_qu_id,
+                        "factor": conv["factor"],
+                    },
+                )
+            else:
+                client.put(
+                    f"/objects/quantity_unit_conversions/{existing['id']}",
+                    {"factor": conv["factor"]},
+                )
             print(
-                f"  ✓ Created conversion for {conv['product']}: "
+                f"  ✓ Conversion for {conv['product']}: "
                 f"1 {conv['from_qu']} = {conv['factor']} {conv['to_qu']}"
             )
         except httpx.HTTPStatusError as e:
-            if e.response.status_code == 400:
-                print(
-                    f"  → Conversion exists for {conv['product']}: "
-                    f"1 {conv['from_qu']} = {conv['factor']} {conv['to_qu']}"
-                )
-            else:
-                print(
-                    f"  ✗ Failed conversion for {conv['product']}: {e}",
-                    file=sys.stderr,
-                )
+            print(
+                f"  ✗ Failed conversion for {conv['product']}: {e}",
+                file=sys.stderr,
+            )
 
     # ── Stock entries ─────────────────────────────────────────────────────
     print("\n4. Adding stock entries...")

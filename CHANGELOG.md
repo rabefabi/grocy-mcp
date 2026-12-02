@@ -17,7 +17,10 @@ a change in `X` adds features or contains breaking changes, so read it first.
 - `get_recipes_fulfillment` takes a recipe by name or ID and then returns that recipe, also when it cannot be cooked. Every entry carries `recipe_name` next to `recipe_id`.
 - `get_recipes(details=True)` returns each recipe with its ingredients, with product and unit names next to their IDs.
 - `get_master_data` lists locations, quantity units and product groups in one call.
-- `get_stock(status="expiring")` and `get_stock(status="expired")` list the products Grocy reports as due soon, or as overdue or expired, in the same rows as every other `get_stock` call.
+- `get_stock(status="expiring")` and `get_stock(status="expired")` list the stock due soon (within Grocy's due-soon days), or past its best-before or expiration date, in the same rows as every other `get_stock` call. Only the stock entries with that status count, so a fresh pack of the same product in another location is not listed.
+- `create_quantity_unit_conversion` takes units and the product by name (`from_unit_name`, `to_unit_name`, `product_name`) as well as by ID.
+- `create_product` takes a parent product (name or ID), `description` and `min_stock_amount`. `update_product` takes `min_stock_amount`, `move_on_open`, a default consume location (name or ID), `default_best_before_days_after_open` and the parent product by name (`parent_product_name`).
+- `create_product` takes `purchase_to_stock_factor` (stock units in one purchase unit) and sets the conversion Grocy creates when the purchase unit differs from the stock unit. Without it, Grocy counts 1 purchase unit as 1 stock unit; the result now says so in `warnings`, also for a differing consume unit.
 
 ### Changed
 
@@ -27,7 +30,11 @@ a change in `X` adds features or contains breaking changes, so read it first.
 - `get_stock` returns one flat row per product and location, with product, location and unit names. Stock entries in the same location are summed and report the earliest best-before date, which makes the response much smaller. Purchase dates, notes, the best-before date of each single entry, the minimum stock amount and amounts summed over sub-products are no longer returned.
 - `create_recipe` and `add_recipe_ingredients` only accept an ingredient's product name when it matches a product exactly or nearly. A partial match such as "chicken" for "Chicken stock" returns the candidate matches instead of adding the ingredient.
 - `get_stock` returns `{total, items}` instead of a bare list, sorted by product name, and pages with `limit` and `offset`. `total` counts the matching rows before paging.
+- `create_product` and `update_product` no longer warn about a default best-before period over 365 days.
 - When Grocy rejects a request, tools return Grocy's own error message (for example "QU conversion already exists") instead of only the HTTP status.
+- **Breaking:** `get_products` returns `{total, items}` instead of a bare list, sorted by product name, and pages with `limit` and `offset`. `total` counts the matching products before paging.
+- `create_quantity_unit_conversion` replaces the factor of an existing conversion between the same units (result `status: "updated"` with `previous_factor`) instead of failing with "QU conversion already exists", so wrong factors such as Grocy's automatic 1:1 can be corrected. It is now marked destructive.
+- Tools that write a product (`purchase_product`, `consume_product`, `open_product`, `transfer_product`, `add_to_shopping_list`, `remove_from_shopping_list`, `add_product_barcode`, `create_quantity_unit_conversion`, and the parent product of `create_product` and `update_product`) only accept a product name that matches exactly or nearly. A partial match such as "oat" for "Oat milk" returns the candidate matches instead of writing.
 
 ### Removed
 
@@ -42,6 +49,7 @@ a change in `X` adds features or contains breaking changes, so read it first.
 ### Fixed
 
 - `add_recipe_ingredients` treats an empty `qu_id` string as no unit ID. Before, it failed together with `unit_name` and was passed on to Grocy as the unit ID without it.
+- Unit names in `create_product` and `create_quantity_unit_conversion` resolved to the unit with the lowest ID when several units differ only by case ("Pack" and "pack"). The exact spelling now wins; without one, the tool returns the candidates instead of guessing.
 
 ### Internal
 

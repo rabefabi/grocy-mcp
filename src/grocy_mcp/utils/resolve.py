@@ -26,9 +26,15 @@ def resolve_by_name(
     entity_label: str = "item",
     min_score: float = 0.55,
     reject_low_confidence: bool = False,
+    strict: bool = False,
 ) -> dict[str, Any]:
     """
     Resolve an entity by name with exact > fuzzy matching and ambiguity details.
+
+    ``reject_low_confidence`` refuses a low-confidence match; ``strict`` (for
+    write tools) refuses everything below high confidence, so "oat" does not
+    silently become "Oat milk". A refused match returns ok False with the
+    candidates in ``matches``.
 
     Returns:
         {
@@ -126,7 +132,9 @@ def resolve_by_name(
             "suggestion": f"Choose one of the suggested {entity_label}s or provide {entity_label}_id",
         }
 
-    if reject_low_confidence and confidence == "low":
+    if (strict and confidence != "high") or (
+        reject_low_confidence and confidence == "low"
+    ):
         return {
             "ok": False,
             "id": None,
@@ -134,7 +142,7 @@ def resolve_by_name(
             "confidence": confidence,
             "matches": matches,
             "error": f"No confident {entity_label} match for '{query}'",
-            "suggestion": f"Check the spelling or provide {entity_label}_id instead of name",
+            "suggestion": f"Use the exact name of one of the matches or its {entity_label}_id, or check the spelling",
         }
 
     return {
@@ -239,6 +247,11 @@ def resolve_object(
         entity_label=entity_label,
         required=required,
     )
+
+
+def int_or_none(value: Any) -> int | None:
+    """A resolved ID as int; None stays None."""
+    return None if value is None else int(value)
 
 
 def resolution_error(resolved: dict[str, Any]) -> dict[str, Any]:
