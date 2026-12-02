@@ -29,7 +29,7 @@ Grocy's household profile structure reflects its product-centric approach:
 2. **Location-centric**: Everything revolves around where products are stored (Fridge, Freezer, Pantry).
 3. **No keywords**: Grocy doesn't have a tagging/keyword system for recipes. Dietary preferences are tracked as free-text notes.
 4. **Product groups**: Grocy organizes products into groups (Dairy, Meat, Vegetables) for categorization.
-5. **Quantity unit flexibility**: Grocy has distinct stock/purchase/consume units with conversion factors.
+5. **Quantity unit flexibility**: Grocy has distinct stock/purchase/consume units with conversion factors. Which unit a product is stocked in follows "How Detailed to Track" in grocy-product-management: the container for packaged goods, the piece for loose produce.
 
 ## Profile Template
 

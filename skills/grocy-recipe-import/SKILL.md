@@ -192,9 +192,11 @@ Find the matching unit. Common mappings:
 
 Grocy stores ingredient amounts in the product's stock unit; the tools convert the amount you pass. A unit with no conversion to the stock unit fails with `valid_units`: use one of them, or create the conversion first with `create_quantity_unit_conversion` (→ grocy-product-management). Check `stock_amount` and `stock_unit_name` in the result: "250 g" of beans stocked in cans of 240 g reads `stock_amount: 1.04`, `stock_unit_name: "can"`.
 
+Don't create a unit or conversion just for one recipe: "2 slices of cheese" from a pack of about ten is `amount: 0.2` of the pack, "1 tbsp tomato paste" is 15 g when the tube converts to g. Units and product cuts follow "How Detailed to Track" in grocy-product-management.
+
 ### Handling Unknown Products
 
-When an ingredient doesn't match an existing product:
+When an ingredient doesn't match an existing product, search again with the singular or plural, synonyms and the household's language before offering to create one. If the recipe asks for a specific variety of a product the household has ("red onion" next to "Onion"), propose a child of that product (grocy-product-management):
 
 ```
 Agent: "I don't have 'Guanciale' in your product list. Options:

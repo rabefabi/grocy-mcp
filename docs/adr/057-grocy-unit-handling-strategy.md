@@ -35,6 +35,8 @@ This fallback chain ensures products are always created with valid units.
 
 ### Recommended Unit Patterns
 
+> **Superseded** by the amendment of 2026-12-02 (container units) at the end of this ADR.
+
 | Product Category | Stock Unit | Purchase Unit | Consume Unit | Example |
 |------------------|------------|---------------|--------------|---------|
 | **Weight-based** | g | pack | g | Butter (tracked in g, bought as packs) |
@@ -127,7 +129,7 @@ The test seed script creates these base units:
 
 ### AI Agent Guidelines
 
-1. **When creating a new food item:**
+1. **When creating a new food item** (superseded by the amendment of 2026-12-02, container units):
    - Ask the user for typical purchase form (packs, bottles, cans)
    - Set stock unit to base measurement (g, ml, piece)
    - Create conversion from purchase → stock
@@ -149,3 +151,33 @@ The test seed script creates these base units:
 - [Grocy API: Quantity Units](https://grocy.info/api#quantity-units)
 - [Grocy Demo: Unit Conversions](https://demo.grocy.info/)
 - Implementation: `src/grocy_mcp/tools/products.py`
+
+## Amendment 2026-12-02: container units
+
+Dogfooding on a real household showed that stock in g or ml does not match how
+the household buys and decides: "is there a jar left?" becomes "is there 230 g?",
+and every pack size needs its own fact. It replaces the table "Recommended Unit
+Patterns" and guideline 1 under "AI Agent Guidelines"; the rest of this ADR stands.
+
+1. **Packaged goods** (can, jar, bottle, pack) are stocked in their **Container
+   unit** (GLOSSARY.md). When the package size is known, the product gets one
+   product-specific conversion to g or ml, so recipes and other package sizes
+   still compute: 1 jar Tomato sauce = 400 g.
+2. **Loose produce sold by weight** (bananas, onions) is stocked in pieces, with
+   a product-specific kg → piece conversion for weight lines on receipts.
+3. **Finer only where needed.** A product is stocked in a smaller unit when
+   recipes count it that way: eggs in pieces, with 1 pack = 10 pieces.
+4. **No conversions for information only.** One conversion to the unit recipes
+   use is enough; no second one (g and ml) and no smaller unit for detail
+   (slices). Unknown package sizes are asked, never guessed; Grocy's 1:1
+   placeholder (amendment above) does not count as a size.
+
+| Product category | Stock unit | Conversion | Example |
+|---|---|---|---|
+| Packaged, size known | container (can, jar, pack, bottle) | container → g or ml | Butter: 1 pack = 250 g |
+| Loose, sold by weight | piece | kg → piece | Bananas: 1 kg = 6 pieces |
+| Counted in recipes | piece | pack → piece | Eggs: 1 pack = 10 pieces |
+
+The rule for agents, including when to use one product, a parent with children
+or separate products, lives in the skill `grocy-product-management`, section
+"How Detailed to Track".

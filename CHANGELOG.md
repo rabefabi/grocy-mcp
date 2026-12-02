@@ -35,6 +35,7 @@ a change in `X` adds features or contains breaking changes, so read it first.
 
 ### Changed
 
+- The product management skill says how detailed to track: packaged goods in their container unit with one conversion to g or ml, loose produce in pieces with a kg conversion, no extra units such as slices, and no guessed package sizes. It decides between one product with several barcodes, a parent with children (only when a recipe asks for a specific variety) and separate products, and shows how to merge a duplicate. The receipt import, recipe import and household profile skills follow it.
 - **Breaking:** the standalone Docker setup puts Caddy in front of the MCP server, with TLS, a bearer token and a restriction to private networks. Set `MCP_BEARER_TOKEN` in `.env` before updating, and point clients at `https://<host>:8443/mcp` with the token; port 8001 is no longer published.
 - **Breaking:** the add-on no longer publishes the MCP port (8001) on the Home Assistant host by default, because the endpoint has no authentication. The update may remove an existing port mapping, so a connected client loses its connection: re-enable the port in the add-on's network settings, or set up the nginx proxy with a token (see the add-on documentation).
 - **Breaking:** `get_recipes` returns a recipe's `description` (the instructions) only with `details=True`, which keeps the list short. It no longer returns `type`, since it lists only user recipes.

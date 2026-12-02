@@ -22,6 +22,10 @@ _Avoid_: Receipt scan, sync
 The text a store prints for a product on its **Receipts**, remembered with that product so later **Receipt lines** resolve to it without asking.
 _Avoid_: Mapping, short name, Bon-Kürzel
 
+**Container unit**:
+The package a product is bought in (can, jar, bottle, pack), used as the stock unit of packaged goods, with one product-specific conversion to g or ml when its size is known.
+_Avoid_: Gebinde, package unit
+
 ### Versioning
 
 **Release**:

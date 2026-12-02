@@ -73,14 +73,14 @@ Agent: get_products(query="goat cheese")
 
 If found: "Goat cheese already exists in your product list. Did you want to add it to your stock instead?"
 
-If not found, search for **similar** products before creating anything: synonyms and other languages, a shorter name ("cheese"), fresh ↔ dried (thyme ↔ dried thyme), puree ↔ the raw product, other syrups or nuts that do the same job. Run a few `get_products(query=...)` calls with the main word. If something fits, propose it: "You have Dried thyme — use that instead (about 1/3 of the fresh amount)?" Create a new product only when the user wants it or nothing fits. Duplicate products split stock and barcodes and are hard to merge later.
+If not found, search for **similar** products before creating anything: singular and plural, synonyms and other languages, a shorter name ("cheese"), fresh ↔ dried (thyme ↔ dried thyme), puree ↔ the raw product, other syrups or nuts that do the same job. Run a few `get_products(query=...)` calls with the main word. If something fits, propose it: "You have Dried thyme — use that instead (about 1/3 of the fresh amount)?" Create a new product only when the user wants it or nothing fits. Duplicate products split stock and barcodes and are hard to merge later.
 
 ### Step 2: Gather Information
 
 If not found, collect:
 1. **Name**: Confirm or refine (e.g., "Goat Cheese" vs "Soft Goat Cheese")
 2. **Location**: Where is it typically stored?
-3. **Units**: What unit for stock/purchase/consume?
+3. **Units**: How is it bought? Container and its size, or loose by weight (see "How Detailed to Track")
 4. **Expiry**: How long does it typically last?
 5. **Group**: What category?
 
@@ -98,13 +98,14 @@ If found, offer to use the nutritional data (calories, etc.).
 Agent: create_product(
   name="Goat Cheese",
   location_name="Refrigerator",
-  qu_stock_name="g",
+  qu_stock_name="pack",
   default_best_before_days=14,
   calories=364  # from OpenFoodFacts
 )
+Agent: create_quantity_unit_conversion(product_name="Goat Cheese", from_unit_name="pack", to_unit_name="g", factor=150)
 ```
 
-If it is bought in another unit than it is stocked in, ask how much one purchase unit holds and pass it: `qu_purchase_name="pack", purchase_to_stock_factor=150` for a 150 g pack. Never leave the factor out: Grocy would count one pack as 1 g.
+Ask the package size if you don't know it. If the purchase unit differs from the stock unit, pass `purchase_to_stock_factor` too: without it Grocy counts one purchase unit as one stock unit.
 
 ### Example Conversation
 
@@ -117,7 +118,7 @@ Agent: "I'll create Goat Cheese. Let me check if it already exists..."
 Agent: "No existing product found. I'll set it up:
 - Name: Goat Cheese
 - Location: Refrigerator (typical for cheese)
-- Stock unit: grams (g)
+- Stock unit: pack (150 g)
 - Expiry: 14 days (typical for soft cheese)
 - Category: Dairy
 
@@ -141,47 +142,90 @@ The user sends a photo of a barcode (or types the digits) and says what it is, o
 1. **Read the digits.** Read the number printed under the bars, all of it (EAN-13 has 13 digits, EAN-8 has 8). The tools check the GTIN check digit: an error or `status: "invalid_barcode"` mentioning the check digit means a digit is misread. Read again, or ask the user to type the digits. Never guess a digit.
 2. **Known barcode?** `get_products(barcode="...")`. If a product carries it, say which one, with its package size and note.
 3. **Unknown barcode:** `lookup_product_openfoodfacts(barcode="...")` for name, brand and package size, then search similar Grocy products (`get_products(query=...)` with the main word, see "Check if Product Exists" above).
-4. **Propose, by the playbook below:** by default attach the barcode to an existing product (`add_product_barcode` with `amount` = package size in the product's stock unit and `note` = brand or variety). Create a new product only if nothing fits; then propose name, location, units and best-before days in one message and attach the barcode after `create_product`.
+4. **Propose, by "How Detailed to Track" below:** by default attach the barcode to an existing product (`add_product_barcode` with `amount` = package size and `note` = brand or variety). Create a new product only if nothing fits; then propose name, location, units and best-before days in one message and attach the barcode after `create_product`.
 5. **Master data only.** A barcode conversation changes products and barcodes, not stock or the shopping list. Book stock (`purchase_product`, `consume_product`) or change the list only if the user says what happened ("just bought it", "this one is empty", "put it on the list").
 
 ```
 User: [photo of a barcode] "We have this now"
 Agent: [reads 4006381333931; get_products(barcode="4006381333931") → no items]
 Agent: [lookup_product_openfoodfacts(barcode="4006381333931") → "Smoky BBQ Sauce", brand "Example Farm", 300 ml]
-Agent: [get_products(query="BBQ") → "BBQ sauce", stock unit ml, barcodes for two other varieties]
+Agent: [get_products(query="BBQ", details=True) → "BBQ sauce", stock unit bottle, 1 bottle = 250 ml, barcodes for two other varieties]
 Agent: "That's Example Farm Smoky BBQ Sauce, 300 ml. I'll add it to your BBQ sauce as another variety (300 ml, note "Example Farm Smoky"). OK?"
 User: "Yes"
-Agent: add_product_barcode(product_name="BBQ sauce", barcode="4006381333931", amount=300, note="Example Farm Smoky")
-Agent: "Done. Scanning it now books 300 ml of BBQ sauce. Did you just buy it, or is it already in stock?"
+Agent: add_product_barcode(product_name="BBQ sauce", barcode="4006381333931", amount=300, unit_name="ml", note="Example Farm Smoky")
+Agent: "Done. Scanning it now books 1.2 bottles of BBQ sauce. Did you just buy it, or is it already in stock?"
 ```
 
-## Playbook: Interchangeable Varieties (One Product, Many Barcodes)
+## How Detailed to Track
 
-When the household doesn't care which variety or brand it has (cooking, shopping and stock treat them alike), for example BBQ sauces of different brands and flavours:
+This section is the rule for units and product cuts; other skills refer to it.
 
-1. **One product**, stock unit fine-grained (ml or g), so recipes compute exact amounts.
-2. **One barcode per variety**, `amount` = package size in the stock unit (different sizes are no problem), `note` = brand or variety. The note is copied onto stock entries, so the variety stays visible in stock.
-3. **Minimum stock** > 0 in the stock unit (`min_stock_amount=1` means "buy again when empty").
-4. **Default location** for closed packages; `move_on_open=True` with `default_consume_location_name` (e.g. "Fridge") for opened ones, and `default_best_before_days_after_open` if it keeps less long once opened.
-5. **Parent and child products only** when stock or price per variety matters, or the varieties already exist as separate products. Costs: children don't inherit units, location or conversions, the parent carries no price, and consuming for a recipe can't choose the child.
-6. **Before attaching a barcode**, `add_product_barcode` checks whether another product has it and names that product. That product is often a duplicate: ask the user which one to keep.
+**As coarse as possible, as fine as needed.** Track at the level the household buys and decides at: the pack, not the slice. Every extra unit or conversion is one more fact someone has to keep true.
+
+### Units
+
+- **Packaged goods** (can, jar, bottle, pack): stock unit = the container unit. When its size is known, add one product-specific conversion to g or ml, so recipes and other package sizes still compute: `create_quantity_unit_conversion(product_name="Tomato sauce", from_unit_name="jar", to_unit_name="g", factor=400)`.
+- **Loose produce sold by weight** (bananas, apples, onions): stock unit = piece, with a product-specific kg → piece conversion (see "Setting Up Conversions").
+- **Finer only where recipes count single items.** Eggs are stocked in pieces, with a pack → piece conversion (10), because recipes ask for them one by one.
+- **No smaller unit for detail.** A recipe that needs two slices of cheese from a pack of ten takes 0.2 pack; don't introduce a "slice" unit.
+- **No second unit "for information".** One conversion to the unit recipes use is enough: a jar of sauce gets g, not g and ml.
+- **Don't guess.** If a package size is unknown, ask the user, or settle it with the first receipt (all such questions in one message, see grocy-receipt-import). Never leave Grocy's 1:1 placeholder or an invented factor in place.
+
+The tools cannot change the stock unit of an existing product. If one is tracked too finely or too coarsely, tell the user (it is changed in Grocy itself) instead of creating a second product.
+
+### One Product, a Parent with Children, or Separate Products
+
+Ask in this order:
+
+1. **Used the same way, in the same amounts?** No → **separate products** (chili powder ↔ chili flakes, dried ↔ fresh mince).
+2. **Does any recipe ask for one specific variety?**
+   - **No → one product** (the normal case). Each brand, package size and flavour is another barcode or receipt alias on it, with its package size as `amount` and the brand or variety as `note`.
+   - **Yes → a parent product with one child per variety** ("Onion" with "Red onion"; "Flour" with "Rye flour"). Recipes point to the parent unless they need the variety.
+3. **Before creating anything**, search existing products (singular and plural, synonyms, the household's language; see "Check if Product Exists"). A duplicate splits stock, barcodes and aliases.
+
+When unsure, start with one product: making a variety a child later is cheap, merging children back is not.
+
+**One product, many barcodes**, for example BBQ sauces of different brands and flavours:
+
+1. Stock unit by the rules above (bottle, with a conversion to ml).
+2. One barcode per variety: `amount` = package size, in `unit_name` if it is not the stock unit (`amount=300, unit_name="ml"`); `note` = brand or variety. The note is copied onto stock entries, so the variety stays visible in stock.
+3. Minimum stock > 0 in the stock unit (`min_stock_amount=1` means "buy again when empty").
+4. Default location for closed packages; `move_on_open=True` with `default_consume_location_name` (e.g. "Fridge") for opened ones, and `default_best_before_days_after_open` if it keeps less long once opened.
+5. Before attaching a barcode, `add_product_barcode` checks whether another product has it and names that product. That product is often a duplicate: ask the user which one to keep.
+
+**Parent and children:**
+
+- Children are varieties, not brands; brands stay barcodes on the child.
+- Children have the parent's stock unit, or a real conversion to it: without one, Grocy counts one child unit as one parent unit.
+- Barcodes and receipt aliases go on children only; the minimum stock goes on the parent.
+- The parent has no stock of its own, unless it is itself the standard variety ("Onion" for the yellow ones). Grocy's "disable own stock" and "accumulate sub-products' min. stock" settings can't be set with these tools: ask the user to set them in Grocy.
+- Children don't inherit units, location, conversions or best-before days: set them on each child. The parent carries no price, and consuming for a recipe uses any child.
+
+### Merging a Duplicate
+
+There is no tool to delete or merge products. Move what hangs on the duplicate to the product you keep, then ask the user to delete the duplicate in Grocy (that also deletes its stock journal):
+
+1. `get_products(query=..., details=True)` for both: barcodes, conversions, parent.
+2. Barcodes: `remove_product_barcode`, then `add_product_barcode` on the kept product with the package size and note.
+3. Recipe ingredients: find them with `get_recipes(details=True)`, then `remove_recipe_ingredient` and `add_recipe_ingredients` with the kept product.
+4. Stock: `get_stock(product_name=...)`, `consume_product` on the duplicate, `purchase_product(best_before_date=...)` on the kept one, in its stock unit.
+5. Minimum stock (`update_product(min_stock_amount=...)`) and shopping list items to the kept product.
 
 ## Quantity Unit Handling
 
 Grocy distinguishes three unit types:
-- **Stock unit**: How it's counted in inventory (e.g., grams)
-- **Purchase unit**: How it's bought (e.g., packages)
-- **Consume unit**: How it's used in recipes (e.g., tablespoons)
+- **Stock unit**: How it's counted in inventory (e.g., packs)
+- **Purchase unit**: How it's bought (usually the same)
+- **Consume unit**: How it's used in recipes (e.g., grams)
 
 ### Example: Butter
 
-- Stock unit: grams (g) — "I have 500g of butter"
-- Purchase unit: pack — "I bought 2 packs of butter"
-- Consume unit: tablespoons — "Recipe needs 2 tbsp butter"
+- Stock, purchase unit: pack — "I have 2 packs of butter"
+- Conversion pack → g — "Recipe needs 125 g butter" (0.5 pack)
 
 ### Setting Up Conversions
 
-If purchase and consume units differ from stock, first check what exists with `get_products(query="Butter", details=True)`, then create the missing conversions or correct wrong ones (the same call replaces an existing factor; Grocy creates 1 pack = 1 g on its own when a product's purchase unit is pack and its stock unit g):
+First check what exists with `get_products(query="Butter", details=True)`, then create the missing conversion or correct a wrong one (the same call replaces an existing factor; Grocy creates a 1:1 conversion on its own when a product's purchase or consume unit differs from its stock unit):
 
 ```
 Agent: create_quantity_unit_conversion(
@@ -189,13 +233,6 @@ Agent: create_quantity_unit_conversion(
   from_unit_name="pack",
   to_unit_name="g",
   factor=250       # 1 pack = 250g
-)
-
-Agent: create_quantity_unit_conversion(
-  product_name="Butter",
-  from_unit_name="tbsp",
-  to_unit_name="g",
-  factor=14        # 1 tbsp = 14g
 )
 ```
 
@@ -207,11 +244,11 @@ Use the household profile to suggest defaults:
 
 | Product Type | Location | Expiry | Units |
 |--------------|----------|--------|-------|
-| Dairy | Refrigerator | 7-14 days | g, ml |
-| Meat | Refrigerator/Freezer | 3 days / 90 days | g |
-| Vegetables | Refrigerator | 7 days | g, Piece |
-| Pantry items | Pantry | 365+ days | g, Piece |
-| Frozen | Freezer | 90 days | g, Piece |
+| Dairy | Refrigerator | 7-14 days | pack, bottle (→ g, ml) |
+| Meat | Refrigerator/Freezer | 3 days / 90 days | pack (→ g) |
+| Vegetables | Refrigerator | 7 days | piece (kg → piece) |
+| Pantry items | Pantry | 365+ days | pack, can, jar (→ g) |
+| Frozen | Freezer | 90 days | pack (→ g) |
 
 ## Common Query Patterns
 
@@ -296,7 +333,7 @@ If barcode or query returns no results:
 
 1. **Generic names**: Use "Milk" not "Brand X Milk"; brands and varieties go into barcode notes
 2. **Consistent capitalization**: "Goat Cheese" not "goat cheese"
-3. **Appropriate specificity**: "Whole Milk" if you track different milk types, "Milk" if you don't
+3. **Appropriate specificity**: "Milk" unless a recipe asks for a kind; then a parent with children (see "How Detailed to Track")
 4. **Set expiry wisely**: Use profile defaults, adjust for specific products
 5. **Use product groups**: Helps with organization and reporting
 

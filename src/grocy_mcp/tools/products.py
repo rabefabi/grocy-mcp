@@ -191,8 +191,8 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         product the household already has (a synonym, the dried form of a
         fresh herb, another brand of the same thing) is usually the better
         choice. Interchangeable varieties are one product with one barcode per
-        variety (add_product_barcode); a parent product only when stock or
-        price per variety matters.
+        variety (add_product_barcode); a parent product with a child per
+        variety only when a recipe asks for a specific variety.
 
         Uses sensible defaults when optional IDs are omitted:
         - default location from existing products (if available)

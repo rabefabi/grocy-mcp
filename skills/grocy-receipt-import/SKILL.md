@@ -95,12 +95,12 @@ Build all lines and call `check_receipt(store="REWE", total=..., lines=[...])`.
 
 ### Step 2: Ask once, in one numbered message
 
-Collect every `unknown`, `needs_conversion`, `issue` and `warning` line in **one** message, numbered by line, each with a proposal:
+Collect every `unknown`, `needs_conversion`, `issue` and `warning` line in **one** message, numbered by line, each with a proposal. Units and product cuts follow "How Detailed to Track" in grocy-product-management:
 
-1. **Look for similar products first.** Use the `candidates`, and search with `get_products(query=...)` for the main word, in the household's language (`KAESE GERIEB.` → "cheese", in German "Käse"). Receipt texts are abbreviated and write umlauts as `AE`, `OE`, `UE`. Propose an existing product when it fits. Varieties of the same thing go on one product (see grocy-product-management).
-2. **New products** only when nothing fits: propose name, location, stock unit and best-before days in the same line, so the user can confirm them all at once. If it is bought in packs but stocked in g, ml or pieces, propose the package size too (it becomes `purchase_to_stock_factor`).
+1. **Look for similar products first.** Use the `candidates`, and search with `get_products(query=...)` for the main word, in the household's language (`KAESE GERIEB.` → "cheese", in German "Käse"). Receipt texts are abbreviated and write umlauts as `AE`, `OE`, `UE`. Propose an existing product when it fits: another brand, size or flavour of something the household has becomes an alias on that product (on the child, if a recipe tells the varieties apart).
+2. **New products** only when nothing fits: propose name, location, stock unit and best-before days in the same line, so the user can confirm them all at once. Packaged goods are stocked in their container (can, jar, pack) with its size in g or ml; loose goods sold by weight in pieces.
 3. **Weight lines** (`needs_conversion`): the product needs to know how much stock 1 kg is. A 1:1 conversion between two different units is a placeholder Grocy creates by itself, so the issue may say one exists: it still needs the real factor. Stock unit g: the factor is 1000, don't ask. Stock unit piece: ask "about how many per kg?" once; Grocy converts from then on.
-4. **Package sizes**: a line of a product stocked in g, ml, l or kg whose package size is unknown has an `issue`; propose the size ("Milk, 1 l cartons") and pass `amount` = quantity × package size. A line with a `warning` books 1 per piece: if a pack holds more (eggs, rolls), propose the size the same way.
+4. **Package sizes**: never guess one, and never let a line book 1 per piece when a pack holds more. A line of a product stocked in g, ml, l or kg whose package size is unknown has an `issue`; propose the size ("Milk, 1 l cartons") and pass `amount` = quantity × package size. A line with a `warning` books 1 per piece: if a pack holds more (eggs, rolls), propose the size the same way.
 
 Don't ask about best-before dates or storage locations of existing products: the product defaults apply.
 
@@ -108,7 +108,7 @@ Don't ask about best-before dates or storage locations of existing products: the
 Agent: "I read 19 lines, total 28.40. 14 I know. 5 are new:
 2. MOUNTAIN TEA (3 pcs) → Herbal tea (existing)?
 5. ZUCCHINI (0.840 kg) → Zucchini (existing, stocked in pieces): about how many per kg?
-8. CHICKPEAS 400G → new product "Chickpeas", pantry, g, 400 g per can, 730 days?
+8. CHICKPEAS 400G → new product "Chickpeas", pantry, stocked in cans of 400 g, 730 days?
 12. CORN CRACKERS → Crackers (existing)?
 16. Versch. Sorten (2.29) → what was it?
 Deposit and service fee are not booked."
@@ -118,9 +118,9 @@ User: "2 yes, 5 about 3 per kg, 8 ok, 12 yes, 16 was chocolate"
 
 ### Step 3: Fix and book
 
-1. Create what the user confirmed: `create_product(..., qu_purchase_name="pack", purchase_to_stock_factor=400)` for a new packaged product, `create_quantity_unit_conversion(product_name="Zucchini", from_unit_name="kg", to_unit_name="piece", factor=3)` for a weight line. The latter also corrects an existing 1:1 placeholder.
+1. Create what the user confirmed: `create_product(..., qu_stock_name="can")` and `create_quantity_unit_conversion(product_name="Chickpeas", from_unit_name="can", to_unit_name="g", factor=400)` for a new packaged product, `create_quantity_unit_conversion(product_name="Zucchini", from_unit_name="kg", to_unit_name="piece", factor=3)` for a weight line. `create_quantity_unit_conversion` also corrects an existing 1:1 placeholder.
 2. Set `product_name` on the assigned lines (and `remember_alias: false` on generic ones).
-3. `check_receipt` again and look at `amount` and `unit_name` of the assigned lines: they must be plausible ("400 g Chickpeas", not "1 g").
+3. `check_receipt` again and look at `amount` and `unit_name` of the assigned lines: they must be plausible ("1 can Chickpeas", "500 g Flour", not "1 g").
 4. When `ok` is true: `purchase_receipt(store="REWE", total=..., lines=[...], note="REWE 2026-01-15")` with the same lines.
 
 An `issue` saying the alias belongs to another product means the line was assigned differently before. Ask which is right: keep the old one (drop `product_name`), book this once with `remember_alias: false`, or move it with `remove_product_barcode(barcode="rewe:...")` and book again.
