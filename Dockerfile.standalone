@@ -16,7 +16,8 @@ RUN uv sync --frozen --no-dev --no-install-project
 COPY src/ ./src/
 RUN uv sync --frozen --no-dev
 
-RUN chown -R appuser:appuser /app
+# data/ holds scan sessions (DATA_DIR); a volume mounted there inherits this owner.
+RUN mkdir -p /app/data && chown -R appuser:appuser /app
 
 USER appuser
 
