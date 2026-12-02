@@ -105,6 +105,17 @@ async def test_barcode_on_same_product_is_not_duplicated(
     )
     assert len(rows) == 1
 
+    sized = await call_tool(
+        "add_product_barcode", product_id=int(a["id"]), barcode=alias, amount=250, note="ja!"
+    )
+    assert sized["status"] == "updated", sized
+    assert (sized["barcode"]["amount"], sized["barcode"]["note"]) == (250, "ja!")
+    [row] = api_get("/api/objects/product_barcodes", params={"query[]": f"product_id={a['id']}"})
+    assert (float(row["amount"]), row["note"], int(row["qu_id"])) == (250.0, "ja!", int(a["qu_id_stock"]))
+
+    same = await call_tool("add_product_barcode", product_id=int(a["id"]), barcode=alias, amount=250)
+    assert same["status"] == "unchanged", same
+
 
 @pytest.mark.asyncio
 async def test_barcode_on_other_product_names_it(

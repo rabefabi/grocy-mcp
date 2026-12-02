@@ -547,7 +547,8 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         note: str = "",
     ) -> dict[str, Any]:
         """
-        Attach a barcode to a product.
+        Attach a barcode to a product, or set the package size or note of
+        a barcode the product already has.
 
         One product can carry many barcodes: when the variety does not matter
         to the household, give each variety its own barcode on one product
@@ -572,8 +573,10 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
 
         Returns:
             status "success" with the new barcode (id, barcode, amount, qu_id,
-            qu_name, note) and product_id/product_name; status "unchanged"
-            when the product already carries the barcode; status "error" when
+            qu_name, note) and product_id/product_name; status "updated" when
+            the product already carries the barcode and amount or note
+            changed it; status "unchanged" when the product already carries
+            it as given; status "error" when
             the barcode fails the check digit or belongs to another product
             (named in existing_product).
         """
@@ -592,10 +595,36 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         product = client.get(f"/api/objects/products/{int(resolved_product['id'])}")
         unit_names = names_by_id(client.get("/api/objects/quantity_units"))
 
+        resolved_unit = _resolve_unit(client, unit_name, None)
+        if not resolved_unit["ok"]:
+            return {"status": "error", **resolution_error(resolved_unit)}
+        qu_id = int(resolved_unit["id"] or product["qu_id_stock"])
+
         existing = find_barcode(client, code)
         if existing is not None:
             owner_id = int(existing["product_id"])
             if owner_id == int(product["id"]):
+                changes: dict[str, Any] = {}
+                if amount is not None and (
+                    existing.get("amount") is None
+                    or float(existing["amount"]) != amount
+                    or int(existing.get("qu_id") or 0) != qu_id
+                ):
+                    changes.update(amount=amount, qu_id=qu_id)
+                if note and note != existing.get("note"):
+                    changes["note"] = note
+                if changes:
+                    try:
+                        client.put(f"/api/objects/product_barcodes/{int(existing['id'])}", changes)
+                    except Exception as exc:
+                        log.error("Failed to update barcode '%s': %s", code, exc)
+                        return {"status": "error", "error": str(exc)}
+                    return {
+                        "status": "updated",
+                        "product_id": owner_id,
+                        "product_name": product["name"],
+                        "barcode": shape_barcode({**existing, **changes}, unit_names),
+                    }
                 return {
                     "status": "unchanged",
                     "message": f"Product '{product['name']}' already has barcode '{existing['barcode']}'",
@@ -614,13 +643,10 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
                 ),
             }
 
-        resolved_unit = _resolve_unit(client, unit_name, None)
-        if not resolved_unit["ok"]:
-            return {"status": "error", **resolution_error(resolved_unit)}
         payload: dict[str, Any] = {
             "product_id": int(product["id"]),
             "barcode": code,
-            "qu_id": int(resolved_unit["id"] or product["qu_id_stock"]),
+            "qu_id": qu_id,
         }
         if amount is not None:
             payload["amount"] = amount

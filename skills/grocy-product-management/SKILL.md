@@ -47,7 +47,7 @@ Each Grocy product has:
 
 ### Barcode Operations
 
-- `add_product_barcode(barcode=..., product_name=..., product_id=..., amount=..., unit_name=..., note=...)` — attach a barcode to a product. `amount` is the package size in `unit_name` (default: the product's stock unit); `note` is the brand or variety and lands on stock entries booked with the barcode. All-digit barcodes of 8, 12, 13 or 14 digits must pass the GTIN check digit. Returns `status: "unchanged"` if the product already has the barcode, and an error naming `existing_product` if another product has it.
+- `add_product_barcode(barcode=..., product_name=..., product_id=..., amount=..., unit_name=..., note=...)` — attach a barcode to a product. `amount` is the package size in `unit_name` (default: the product's stock unit); `note` is the brand or variety and lands on stock entries booked with the barcode. All-digit barcodes of 8, 12, 13 or 14 digits must pass the GTIN check digit. On a barcode the product already has, `amount` and `note` update it (`status: "updated"`), e.g. to add the package size later; otherwise it returns `status: "unchanged"`. It returns an error naming `existing_product` if another product has it.
 - `remove_product_barcode(barcode=...)` — remove a barcode from the product that carries it.
 
 ### Unit Operations
