@@ -131,11 +131,21 @@ class TestScanSessions:
             assert by_key[f"p:{jar}"]["product_name"] == jar_name
 
             await _post(scan_api, f"sessions/{sid}/lines", {"product_id": jar, "amount": 350})
+            # A line set to 0 stays on the page but is left out of the summary;
+            # remove drops it.
+            zero, gone = f"ZERO-{time.time_ns()}", f"GONE-{time.time_ns()}"
+            for barcode in (zero, gone):
+                await _post(scan_api, f"sessions/{sid}/lines", {"barcode": barcode, "delta": 1})
+            await _post(scan_api, f"sessions/{sid}/lines", {"barcode": zero, "delta": -1})
+            page = await _post(scan_api, f"sessions/{sid}/lines", {"barcode": gone, "remove": True})
+            assert {l["key"]: l["count"] for l in page["lines"]}.get(f"b:{zero}") == 0
+            assert f"b:{gone}" not in {l["key"] for l in page["lines"]}
             await _post(scan_api, f"sessions/{sid}/close", {})
             summary = await call_tool("get_scan_session", session_id=sid)
             lines = {p["product_id"]: p for p in summary["products"]}
             assert (lines[flour]["packages"], lines[flour]["counted"]) == (1.5, 1500.0)
             assert (lines[jar]["counted"], lines[jar].get("entered_amount"), lines[jar]["barcodes"]) == (350.0, True, [])
+            assert summary["unknown_barcodes"] == []
 
             names = {p["name"] for p in (await scan_api.get("products")).json()}
             assert {flour_name, jar_name} <= names

@@ -30,6 +30,8 @@ def summarize(client: GrocyClient, session: dict[str, Any]) -> dict[str, Any]:
     lines: dict[int, dict[str, Any]] = {}
     unknown: list[dict[str, Any]] = []
     for item in scan_sessions.resolve_lines(client, session):
+        if not (item["amount"] if item["amount"] is not None else item["count"]):
+            continue  # set to 0 on the page: left out, like a product not scanned
         pid = item["product_id"]
         if pid is None:
             unknown.append({"barcode": item["barcode"], "count": item["count"]})

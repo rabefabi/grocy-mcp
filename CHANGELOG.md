@@ -9,7 +9,7 @@ a change in `X` adds features or contains breaking changes, so read it first.
 
 ### Added
 
-- Scanner page at `/scan` for inventories: pick a location, scan packages with the phone camera (or type codes), add products without a barcode by name, enter opened packages as fractions (+¼ +½ +¾) or as an amount in the stock unit, press Done. `get_scan_session` compares the counts to the stock in that location (packages, counted, current and change per product, unknown barcodes, products not scanned); `set_stock_amount(scan_session_id=...)` books them and deletes the session. Sessions are kept in `DATA_DIR`; a new session replaces the old one of its location.
+- Scanner page at `/scan` for inventories: pick a location, scan packages with the phone camera (or type codes), add products without a barcode by name, enter opened packages as fractions (the opened one ¼, ½ or ¾ full) or as an amount in the stock unit, set a line to 0 to leave it out, press Done. `get_scan_session` compares the counts to the stock in that location (packages, counted, current and change per product, unknown barcodes, products not scanned); `set_stock_amount(scan_session_id=...)` books them and deletes the session. Sessions are kept in `DATA_DIR`; a new session replaces the old one of its location.
 - `set_stock_amount` sets the stock of products in one location to the counted amounts (an inventory). Only that location changes; amounts can be given in another unit and are converted to the stock unit. Nothing is booked unless every item resolves.
 - `get_meal_plan` returns the recipe name and product name next to their IDs.
 - `get_products` returns the location, product group, parent product and unit names next to their IDs.

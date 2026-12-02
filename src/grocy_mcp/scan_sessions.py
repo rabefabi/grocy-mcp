@@ -109,11 +109,13 @@ def update_line(
     delta: float = 0,
     count: float | None = None,
     amount: float | None = None,
+    remove: bool = False,
 ) -> dict[str, Any] | None:
     """Change one line of an open session. None if there is no such open session.
 
     delta adds packages; count sets the packages and clears the amount;
-    amount sets the total in the stock unit. A line at 0 or less is dropped.
+    amount sets the total in the stock unit; remove drops the line. A line
+    at 0 stays (the page greys it out) but is left out of the summary.
     """
     code = clean_barcode(barcode)
     if code:
@@ -134,10 +136,13 @@ def update_line(
             line["count"], line["amount"] = float(count), None
         else:
             line["count"] += delta
-        if (line["amount"] if line["amount"] is not None else line["count"]) > 0:
-            session["lines"][key] = line
-        else:
+        line["count"] = max(0.0, line["count"])
+        if line["amount"] is not None:
+            line["amount"] = max(0.0, line["amount"])
+        if remove:
             session["lines"].pop(key, None)
+        else:
+            session["lines"][key] = line
         _save(sessions)
         return session
 
@@ -261,7 +266,7 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
 
     @mcp.custom_route("/scan/api/sessions/{session_id}/lines", methods=["POST"])
     async def scan_line(request: Request) -> JSONResponse:
-        """Body: barcode or product_id, and one of delta (+1/-1), count, amount."""
+        """Body: barcode or product_id, and one of delta (+1/-1), count, amount, remove."""
         body = await request.json()
         try:
             delta = float(body.get("delta") or 0)
@@ -277,6 +282,7 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             delta=delta,
             count=count,
             amount=amount,
+            remove=bool(body.get("remove")),
         )
         if session is None:
             return JSONResponse(

@@ -27,6 +27,8 @@
   li .qty { min-width: 4.5ch; text-align: center; font-weight: 700; font-variant-numeric: tabular-nums; padding: 8px 4px; }
   li .pm { width: 44px; padding: 8px 0; }
   li.flash { background: #2e7d3222; }
+  li.zero { opacity: .45; }
+  dialog .quick span { align-self: center; color: var(--muted); font-size: .85rem; }
   dialog { border: 1px solid #8886; border-radius: 12px; padding: 16px; width: min(92vw, 420px); background: Canvas; color: CanvasText; }
   dialog h2 { font-size: 1.05rem; margin: 0 0 12px; overflow-wrap: anywhere; }
   dialog .modes { display: flex; gap: 16px; margin-bottom: 12px; }
@@ -84,10 +86,10 @@
       <label id="unitMode"><input type="radio" name="mode" value="amount"> <span id="unitName"></span></label>
     </div>
     <div class="quick" id="quick">
-      <button type="button" data-add="0.25">+¼</button>
-      <button type="button" data-add="0.5">+½</button>
-      <button type="button" data-add="0.75">+¾</button>
-      <button type="button" data-add="0">0</button>
+      <span>Opened one:</span>
+      <button type="button" data-part="0.25">¼</button>
+      <button type="button" data-part="0.5">½</button>
+      <button type="button" data-part="0.75">¾</button>
     </div>
     <input id="qtyValue" inputmode="decimal" autocomplete="off" aria-label="Quantity">
     <div class="hint" id="qtyHint"></div>
@@ -132,7 +134,8 @@ function render(highlight) {
   $("total").textContent = session.lines.length ? `${session.lines.length} products` : "";
   $("lines").replaceChildren(...[...session.lines].reverse().map((l) => {
     const li = document.createElement("li");
-    if (l.key === highlight) li.className = "flash";
+    const zero = !(l.amount != null ? l.amount : l.count);
+    li.className = [l.key === highlight && "flash", zero && "zero"].filter(Boolean).join(" ");
     li.innerHTML = `<div class="grow"><div class="name"></div><div class="code"></div></div>
       <button class="pm" aria-label="Minus one">−</button><button class="qty" aria-label="Edit quantity"></button><button class="pm" aria-label="Plus one">+</button>`;
     const name = li.querySelector(".name");
@@ -202,16 +205,17 @@ for (const r of $("qtyForm").mode) r.onchange = () => {
   syncMode();
 };
 
+// The last package is the opened one: 1 -> ½ gives 0.5, 2 -> ½ gives 1.5.
 for (const b of $("quick").querySelectorAll("button")) b.onclick = () => {
-  const add = Number(b.dataset.add), v = parse($("qtyValue").value) || 0;
-  $("qtyValue").value = fmt(add === 0 ? 0 : Math.floor(v) + add);
+  const v = parse($("qtyValue").value) || 0;
+  $("qtyValue").value = fmt(Math.max(Math.ceil(v) - 1, 0) + Number(b.dataset.part));
 };
 
 $("qtyCancel").onclick = () => $("qty").close("cancel");
 
 $("qtyRemove").onclick = async () => {
   $("qty").close("remove");
-  await send(ident(editing), { count: 0 }, editing.key);
+  await send(ident(editing), { remove: true }, editing.key);
 };
 
 $("qty").onclose = async () => {
