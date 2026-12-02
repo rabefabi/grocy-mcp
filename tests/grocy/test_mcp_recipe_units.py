@@ -262,3 +262,36 @@ async def test_unit_with_only_grocys_placeholder_conversion_is_rejected(
         assert _positions(api_get, int(created["recipe_id"])) == []
     finally:
         api_delete(f"/api/objects/products/{spinach_id}")
+
+
+@pytest.mark.asyncio
+async def test_ingredient_unit_without_conversion_shows_stored_unit_and_warning(
+    call_tool, api_get, unit_ids, canned_product, recipe_cleanup, name_factory
+):
+    beans = canned_product("beans")
+    recipe_name = name_factory("chili")
+    created = await call_tool(
+        "create_recipe",
+        name=recipe_name,
+        ingredients=[{"product_id": int(beans["id"]), "amount": 240, "unit_name": "g"}],
+    )
+    recipe_cleanup.append(int(created["recipe_id"]))
+    assert created["status"] == "success", created
+
+    # The conversion goes away after the ingredient was stored (as after a stock unit change).
+    deleted = await call_tool(
+        "delete_quantity_unit_conversion",
+        from_unit_name="pack",
+        to_unit_name="g",
+        product_id=int(beans["id"]),
+    )
+    assert deleted["status"] == "success", deleted
+
+    [recipe] = await call_tool("get_recipes", query=recipe_name, details=True)
+    [ingredient] = recipe["ingredients"]
+    assert ingredient["qu_id"] == unit_ids["g"]
+    assert ingredient["unit_name"] == "g"
+    assert ingredient["stock_amount"] == pytest.approx(1)
+    assert ingredient["stock_unit_name"] == "pack"
+    assert "create_quantity_unit_conversion" in ingredient["warning"]
+    assert recipe["unit_warnings"] == 1

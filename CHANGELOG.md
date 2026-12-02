@@ -76,6 +76,7 @@ a change in `X` adds features or contains breaking changes, so read it first.
 
 ### Fixed
 
+- `get_recipes(details=True)` shows an ingredient whose unit has no conversion to the stock unit in its stored unit with a `warning`, and counts them in `unit_warnings` per recipe. Before, it silently showed the stock unit.
 - `update_product` returns the updated product (shaped like `get_products`, names next to IDs) instead of `"product": null`.
 - Grocy server errors (5xx) and an unreachable Grocy return `status: "error"` with a suggestion to retry, also when they occur while resolving names. Error messages no longer contain the Grocy URL.
 - `add_recipe_ingredients` treats an empty `qu_id` string as no unit ID. Before, it failed together with `unit_name` and was passed on to Grocy as the unit ID without it.
