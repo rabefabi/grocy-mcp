@@ -12,7 +12,7 @@ from mcp.server.fastmcp import FastMCP
 from . import __version__, health, scan_sessions
 from .client import GrocyClient
 from .config import get_settings, setup_logging
-from .tools import register_all
+from .tools import guard_tools, register_all
 
 _INSTRUCTIONS = (
     "This server exposes a self-hosted Grocy instance as MCP tools. "
@@ -52,5 +52,6 @@ def create_app() -> FastMCP:
     register_all(mcp, client)
     health.register(mcp, client)
     scan_sessions.register(mcp, client)
+    guard_tools(mcp)
 
     return mcp

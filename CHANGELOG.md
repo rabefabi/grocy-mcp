@@ -9,6 +9,9 @@ a change in `X` adds features or contains breaking changes, so read it first.
 
 ### Added
 
+- `add_product_barcode` takes `store_name`: sets the store of a new or existing barcode, `""` clears it. Barcodes in `get_products` and `add_product_barcode` results carry `store_id` and `store_name`.
+- `create_location` and `create_product_group` add a storage location or product group; a name that exists already (trimmed, ignoring case) returns the existing entry as `status: "exists"`.
+- `delete_quantity_unit_conversion` deletes a unit conversion and its inverse, units and product by name or ID; when none matches, the error lists the existing conversions.
 - New skill `grocy-inventory-count`: counting a location by dictation or with the scanner page, including misread barcodes, rescans, package sizes, moved stock and opened packages. `grocy-inventory-management` points to it.
 - `add_product_barcode` on a barcode the product already has sets its package size (`amount`, `unit_name`) or `note` and returns `status: "updated"`. Before, it changed nothing.
 - Scanner page at `/scan` for inventories: pick a location, scan packages with the phone camera (or type codes), add products without a barcode by name (also names Grocy does not know yet, reported as `unknown_names`), enter opened packages as fractions (the opened one ¼, ½ or ¾ full) or as an amount in the stock unit, set a line to 0 to leave it out, press Done. The camera accepts a code only when two reads in a row agree. Each recognised code flashes the screen and shows the product name; unknown codes show the Open Food Facts name and can get a name hint. `get_scan_session` compares the counts to the stock in that location (packages, counted, current and change per product, stock of the product in other locations, unknown barcodes with the user's name hint, products not scanned); `set_stock_amount(scan_session_id=...)` books them and deletes the session. Sessions are kept in `DATA_DIR`; a new session replaces the old one of its location.
@@ -40,6 +43,8 @@ a change in `X` adds features or contains breaking changes, so read it first.
 
 ### Changed
 
+- `consume_product` returns product name, amount consumed in the stock unit, `spoiled`, the remaining stock and the transaction ID instead of raw journal rows.
+- `get_master_data` returns only the documented fields (locations: `id`, `name`, `description`, `is_freezer`; quantity units: `id`, `name`, `name_plural`, `description`; product groups: `id`, `name`, `description`).
 - Open Food Facts lookups are cached per barcode (shared by `lookup_product_openfoodfacts` and the scanner page; failures for 5 minutes), are not retried on HTTP 429, and send a User-Agent naming grocy-mcp.
 - The product management skill says how detailed to track: packaged goods in their container unit with one conversion to g or ml, loose produce in pieces with a kg conversion, no extra units such as slices, and no guessed package sizes. It decides between one product with several barcodes, a parent with children (only when a recipe asks for a specific variety) and separate products, and shows how to merge a duplicate. The receipt import, recipe import and household profile skills follow it.
 - **Breaking:** the standalone Docker setup puts Caddy in front of the MCP server, with TLS, a bearer token and a restriction to private networks. Set `MCP_BEARER_TOKEN` in `.env` before updating, and point clients at `https://<host>:8443/mcp` with the token; port 8001 is no longer published.
@@ -71,6 +76,9 @@ a change in `X` adds features or contains breaking changes, so read it first.
 
 ### Fixed
 
+- `get_recipes(details=True)` shows an ingredient whose unit has no conversion to the stock unit in its stored unit with a `warning`, and counts them in `unit_warnings` per recipe. Before, it silently showed the stock unit.
+- `update_product` returns the updated product (shaped like `get_products`, names next to IDs) instead of `"product": null`.
+- Grocy server errors (5xx) and an unreachable Grocy return `status: "error"` with a suggestion to retry, also when they occur while resolving names. Error messages no longer contain the Grocy URL.
 - `add_recipe_ingredients` treats an empty `qu_id` string as no unit ID. Before, it failed together with `unit_name` and was passed on to Grocy as the unit ID without it.
 - `upload_recipe_image` failed on every upload: the file name in the upload URL is now base64-encoded, as Grocy requires.
 - `get_recipes` and `get_recipes_fulfillment` no longer list Grocy's internal meal plan recipes (negative IDs), and recipe names resolve to user recipes only.

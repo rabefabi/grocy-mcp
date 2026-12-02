@@ -72,6 +72,8 @@ async def test_add_lookup_list_and_remove(
         "qu_id",
         "qu_name",
         "note",
+        "store_id",
+        "store_name",
     }
 
     detailed = (await call_tool("get_products", query=a["name"], details=True))["items"]
@@ -164,3 +166,40 @@ async def test_inner_whitespace_is_collapsed(call_tool, two_products, name_facto
     assert [p["id"] for p in found] == [int(a["id"])]
     removed = await call_tool("remove_product_barcode", barcode=spaced)
     assert removed["status"] == "success", removed
+
+
+@pytest.mark.asyncio
+async def test_barcode_store_set_and_cleared(
+    call_tool, api_get, api_post, api_delete, two_products, name_factory
+):
+    a, _ = two_products
+    store_name = name_factory("Corner Shop")
+    store_id = int(api_post("/api/objects/shopping_locations", {"name": store_name})["created_object_id"])
+    try:
+        code = f"shop:{name_factory('Hot Sauce')}"
+        added = await call_tool(
+            "add_product_barcode", product_name=a["name"], barcode=code, store_name=store_name
+        )
+        assert added["status"] == "success", added
+        assert added["barcode"]["store_id"] == store_id
+        assert added["barcode"]["store_name"] == store_name
+
+        listed = await call_tool("get_products", barcode=code)
+        assert listed["items"][0]["barcodes"][0]["store_name"] == store_name
+
+        cleared = await call_tool(
+            "add_product_barcode", product_name=a["name"], barcode=code, store_name=""
+        )
+        assert cleared["status"] == "updated", cleared
+        assert cleared["barcode"]["id"] == added["barcode"]["id"]
+        assert cleared["barcode"]["store_id"] is None
+        row = api_get(f"/api/objects/product_barcodes/{added['barcode']['id']}")
+        assert row["shopping_location_id"] is None
+
+        unknown = await call_tool(
+            "add_product_barcode", product_name=a["name"], barcode=code, store_name="No Such Store"
+        )
+        assert unknown["status"] == "error", unknown
+        assert store_name in unknown["suggestions"]
+    finally:
+        api_delete(f"/api/objects/shopping_locations/{store_id}")

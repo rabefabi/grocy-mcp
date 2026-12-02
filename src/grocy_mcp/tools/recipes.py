@@ -206,8 +206,8 @@ def _show_in_ingredient_unit(
     """Turn the stored stock amount into the amount in the ingredient's unit.
 
     Adds stock_amount and stock_qu_id when the units differ. Without a
-    conversion the amount stays in the stock unit and qu_id becomes the stock
-    unit. With "only check a single unit in stock", Grocy keeps the amount as
+    conversion the stored unit and amount stay (Grocy counts them 1:1 in the
+    stock unit) and no_conversion is set. With "only check a single unit in stock", Grocy keeps the amount as
     entered, so it stays as is.
     """
     stock_qu_id = product.get("qu_id_stock")
@@ -224,7 +224,9 @@ def _show_in_ingredient_unit(
         factors, int(product["id"]), stock_amount, int(stock_qu_id), int(qu_id)
     )
     if amount is None:
-        ingredient["qu_id"] = stock_qu_id
+        ingredient["stock_amount"] = stock_amount
+        ingredient["stock_qu_id"] = stock_qu_id
+        ingredient["no_conversion"] = True
         return
     ingredient["amount"] = round(amount, 4)
     ingredient["stock_amount"] = stock_amount
@@ -388,6 +390,9 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             optional (true: not checked against stock). When the
             ingredient's unit is not the product's stock unit, also
             stock_amount and stock_unit_name, the amount Grocy deducts.
+            Without a conversion between the two units the ingredient keeps
+            its stored unit and carries a warning, and the recipe
+            unit_warnings (their count).
         """
         recipes = user_recipes(client)
         if query:
@@ -419,9 +424,19 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
                 ingredient["stock_unit_name"] = unit_names.get(
                     ingredient.pop("stock_qu_id")
                 )
+            if ingredient.pop("no_conversion", False):
+                ingredient["warning"] = (
+                    f"No conversion {ingredient['unit_name']} → "
+                    f"{ingredient['stock_unit_name']} for {ingredient['product_name']}; "
+                    "Grocy counts the amount 1:1 in the stock unit. Fix it with "
+                    "create_quantity_unit_conversion."
+                )
             ingredients.append(ingredient)
         for recipe in shaped:
             recipe["ingredients"] = by_recipe[recipe["id"]]
+            unit_warnings = sum("warning" in i for i in recipe["ingredients"])
+            if unit_warnings:
+                recipe["unit_warnings"] = unit_warnings
         return shaped
 
     @mcp.tool(annotations=READ_ONLY)

@@ -62,6 +62,10 @@ async def test_update_product_stock_fields(
         )
         assert result["status"] == "success", result
         assert "warnings" not in result
+        # The result carries the product as it is now, shaped like get_products.
+        assert result["product"]["id"] == int(product["id"])
+        assert float(result["product"]["min_stock_amount"]) == 1
+        assert result["product"]["qu_stock_name"]
         updated = api_get(f"/api/objects/products/{product['id']}")
         assert float(updated["min_stock_amount"]) == 1
         assert int(updated["move_on_open"]) == 1
@@ -124,5 +128,58 @@ async def test_conversion_by_names_and_grocy_error_text(
         )
         assert no_from["status"] == "error"
         assert "from_unit_name" in no_from["error"]
+    finally:
+        api_delete(f"/api/objects/products/{product['id']}")
+
+
+@pytest.mark.asyncio
+async def test_delete_conversion_removes_both_directions(
+    call_tool, api_get, api_delete, create_product_api, default_qu_id, name_factory
+):
+    units = api_get("/api/objects/quantity_units")
+    stock_unit = next(u for u in units if int(u["id"]) == default_qu_id)
+    kg = next((u for u in units if u["name"] == "kg"), None)
+    if kg is None:
+        pytest.skip("Unit 'kg' required; seed data required")
+    product = create_product_api(name_factory("Apples"))
+
+    def product_conversions() -> list[tuple[int, int]]:
+        return [
+            (c["from_qu_id"], c["to_qu_id"])
+            for c in api_get(
+                "/api/objects/quantity_unit_conversions",
+                params={"query[]": f"product_id={product['id']}"},
+            )
+        ]
+
+    try:
+        created = await call_tool(
+            "create_quantity_unit_conversion",
+            from_unit_name="kg",
+            to_unit_name=stock_unit["name"],
+            factor=5,
+            product_name=product["name"],
+        )
+        assert created["status"] == "success", created
+        assert len(product_conversions()) == 2
+
+        missing = await call_tool(
+            "delete_quantity_unit_conversion",
+            from_unit_name="kg",
+            to_unit_name="kg" if stock_unit["name"] != "kg" else "g",
+            product_name=product["name"],
+        )
+        assert missing["status"] == "error", missing
+        assert len(missing["existing_conversions"]) == 2
+
+        deleted = await call_tool(
+            "delete_quantity_unit_conversion",
+            from_unit_name="kg",
+            to_unit_name=stock_unit["name"],
+            product_name=product["name"],
+        )
+        assert deleted["status"] == "success", deleted
+        assert len(deleted["deleted"]) == 2
+        assert product_conversions() == []
     finally:
         api_delete(f"/api/objects/products/{product['id']}")

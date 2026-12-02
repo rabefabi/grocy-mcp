@@ -64,9 +64,16 @@ def find_barcode(client: GrocyClient, barcode: str) -> dict[str, Any] | None:
     return min(hits, key=lambda row: int(row["id"])) if hits else None
 
 
-def shape_barcode(row: dict[str, Any], unit_names: dict[Any, str | None]) -> dict[str, Any]:
-    """A barcode row as tools return it: id, barcode, amount, qu_id, qu_name, note."""
-    return {
+def shape_barcode(
+    row: dict[str, Any],
+    unit_names: dict[Any, str | None],
+    store_names: dict[Any, str | None] | None = None,
+) -> dict[str, Any]:
+    """A barcode row as tools return it: id, barcode, amount, qu_id, qu_name, note.
+
+    With store_names also store_id and store_name (the barcode's shopping location).
+    """
+    shaped = {
         "id": row.get("id"),
         "barcode": row.get("barcode"),
         "amount": row.get("amount"),
@@ -74,3 +81,7 @@ def shape_barcode(row: dict[str, Any], unit_names: dict[Any, str | None]) -> dic
         "qu_name": unit_names.get(row.get("qu_id")),
         "note": row.get("note"),
     }
+    if store_names is not None:
+        shaped["store_id"] = row.get("shopping_location_id")
+        shaped["store_name"] = store_names.get(row.get("shopping_location_id"))
+    return shaped

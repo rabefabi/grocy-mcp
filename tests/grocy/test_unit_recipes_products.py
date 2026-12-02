@@ -57,6 +57,8 @@ class FakeGrocyClient:
         if path.startswith("/api/objects/products/"):
             product_id = int(path.rsplit("/", 1)[1])
             return dict(self.products[product_id])
+        if path == "/api/objects/product_groups":
+            return []
         if path == "/api/objects/locations":
             return self.locations
         if path == "/api/objects/quantity_units":

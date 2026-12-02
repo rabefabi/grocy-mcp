@@ -47,18 +47,20 @@ Each Grocy product has:
 
 ### Barcode Operations
 
-- `add_product_barcode(barcode=..., product_name=..., product_id=..., amount=..., unit_name=..., note=...)` — attach a barcode to a product. `amount` is the package size in `unit_name` (default: the product's stock unit); `note` is the brand or variety and lands on stock entries booked with the barcode. All-digit barcodes of 8, 12, 13 or 14 digits must pass the GTIN check digit. On a barcode the product already has, `amount` and `note` update it (`status: "updated"`), e.g. to add the package size later; otherwise it returns `status: "unchanged"`. It returns an error naming `existing_product` if another product has it.
+- `add_product_barcode(barcode=..., product_name=..., product_id=..., amount=..., unit_name=..., note=..., store_name=...)` — attach a barcode to a product. `amount` is the package size in `unit_name` (default: the product's stock unit); `note` is the brand or variety and lands on stock entries booked with the barcode. All-digit barcodes of 8, 12, 13 or 14 digits must pass the GTIN check digit. `store_name` sets the store the barcode belongs to (an existing one), `""` clears it. On a barcode the product already has, `amount`, `note` and `store_name` update it (`status: "updated"`), e.g. to add the package size later; otherwise it returns `status: "unchanged"`. It returns an error naming `existing_product` if another product has it.
 - `remove_product_barcode(barcode=...)` — remove a barcode from the product that carries it.
 
 ### Unit Operations
 
 - `create_quantity_unit_conversion(factor=..., from_unit_name=..., from_qu_id=..., to_unit_name=..., to_qu_id=..., product_name=..., product_id=...)` — create a unit conversion (1 from unit = factor to units), units and product by name or ID; without a product it applies to all products. Grocy adds the inverse conversion itself. If the conversion between these units already exists, its factor is replaced (`status: "updated"`, `previous_factor`); use this to correct a wrong factor, such as the 1:1 conversion Grocy creates for a new product.
+- `delete_quantity_unit_conversion(from_unit_name=..., from_qu_id=..., to_unit_name=..., to_qu_id=..., product_name=..., product_id=...)` — delete a conversion and its inverse, e.g. a contradicting second one (jar → ml next to jar → g). Without a product only a global conversion is deleted; when none matches, the error lists `existing_conversions`.
 
 Tools that change data accept a product name (also a parent product) only when it matches exactly or nearly: "oat" does not become "Oat milk". Otherwise they return the candidate `matches`; ask the user, or pass the exact name or the ID.
 
 ### Lookups
 
 - `get_master_data()` — list storage locations, quantity units and product groups with their IDs, in one call
+- `create_location(name=..., description=..., is_freezer=...)`, `create_product_group(name=..., description=...)` — add a location or product group the user agreed on; an existing one with the same name (ignoring case) is returned as `status: "exists"` instead of a duplicate
 
 ## Workflow: Create a New Product
 
