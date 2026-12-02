@@ -78,7 +78,6 @@ just grocy-mcp-run staging     # runs against the Grocy in .env
 
 The server speaks **Streamable HTTP** at `http://<host>:<port>/mcp`. A health endpoint is at `/health`.
 
-A barcode scanner page for inventories is at `/scan`: pick a location, scan every package once with the phone camera (Chrome on Android; other browsers type the codes), add products without a barcode by name, tap a quantity to enter an opened package (fractions of a package, or the amount in g/ml), press Done, then ask the assistant to book it (`get_scan_session`, `set_stock_amount`). The camera needs HTTPS. The page and its API have no authentication of their own, so serve them only behind a reverse proxy in a trusted network.
 
 Example client config for the standalone Docker setup:
 
@@ -95,6 +94,17 @@ Example client config for the standalone Docker setup:
 ```
 
 The server itself has no client authentication: put it behind a proxy that checks a token (Caddy in the standalone setup, nginx for the add-on, see [DOCS.md](DOCS.md#connecting-an-mcp-client)) or only expose it inside a trusted network.
+
+## Scanner page
+
+`/scan` on the server is a small page for counting a storage location (an inventory) with the phone camera.
+
+1. Pick the location and press Start. Picked the wrong one? *Change* moves the session, scans included.
+2. Scan every package once. A green flash means the product is known, amber means Grocy does not know the barcode yet; the page then shows the Open Food Facts name, and you can add a name hint.
+3. Use + and − for several of the same. For an opened package, tap the number and pick ¼, ½ or ¾, or switch to g/ml and type the amount. Products without a barcode are added by name, also names Grocy does not know yet.
+4. Press Done and ask your assistant to book it. With the `grocy-inventory-count` skill it reads the session (`get_scan_session`), resolves unknown items with you, shows a summary and books after you confirm (`set_stock_amount`).
+
+The camera needs Chrome on Android and HTTPS; other browsers can type the barcode digits. Sessions are kept in `DATA_DIR`; one session per location, a new one replaces the old. The page and its API have no authentication of their own, so serve them only behind a reverse proxy in a trusted network.
 
 ## Skills
 

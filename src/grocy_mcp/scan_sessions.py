@@ -31,6 +31,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse
 
+from . import __version__
 from .config import get_settings
 from .tools.openfoodfacts import lookup_barcode
 from .utils.barcodes import barcode_key, clean_barcode
@@ -159,6 +160,25 @@ def update_line(
         return session
 
 
+def move_session(
+    session_id: str, location_id: int, location_name: str | None
+) -> dict[str, Any] | None:
+    """Move an open session to another location, scans included (the user picked
+    the wrong one). A session already open there is dropped. None if no open session."""
+    with _lock:
+        sessions = _load()
+        session = sessions.get(session_id)
+        if session is None or session.get("closed_at"):
+            return None
+        sessions = {
+            k: s for k, s in sessions.items()
+            if k == session_id or s["location_id"] != location_id
+        }
+        session["location_id"], session["location_name"] = location_id, location_name
+        _save(sessions)
+        return session
+
+
 def close_session(session_id: str) -> dict[str, Any] | None:
     with _lock:
         sessions = _load()
@@ -277,7 +297,7 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
     @mcp.custom_route("/scan", methods=["GET"])
     async def scan_page(request: Request) -> HTMLResponse:
         html = files("grocy_mcp").joinpath("static/scan.html").read_text(encoding="utf-8")
-        return HTMLResponse(html)
+        return HTMLResponse(html.replace("__VERSION__", __version__))
 
     @mcp.custom_route("/scan/api/locations", methods=["GET"])
     async def scan_locations(request: Request) -> JSONResponse:
@@ -342,6 +362,20 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
                 {"error": "No open session with that ID, or no barcode, product_id or name"},
                 status_code=409,
             )
+        return JSONResponse(_for_page(session))
+
+    @mcp.custom_route("/scan/api/sessions/{session_id}/location", methods=["POST"])
+    async def scan_move(request: Request) -> JSONResponse:
+        body = await request.json()
+        try:
+            location = client.get(f"/api/objects/locations/{int(body['location_id'])}")
+        except Exception:
+            return JSONResponse({"error": "Unknown location"}, status_code=400)
+        session = move_session(
+            request.path_params["session_id"], int(location["id"]), location.get("name")
+        )
+        if session is None:
+            return JSONResponse({"error": "No open session with that ID"}, status_code=409)
         return JSONResponse(_for_page(session))
 
     @mcp.custom_route("/scan/api/sessions/{session_id}/close", methods=["POST"])

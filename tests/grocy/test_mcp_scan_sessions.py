@@ -179,6 +179,14 @@ class TestScanSessions:
         assert scan_sessions.get_session(second["id"]) is not None
         assert scan_sessions.get_session(elsewhere["id"]) is not None
 
+        # Wrong location picked: the session moves with its scans and replaces
+        # the session that was open there.
+        await _post(scan_api, f"sessions/{second['id']}/lines", {"barcode": "TEST-MOVE", "delta": 1})
+        moved = await _post(scan_api, f"sessions/{second['id']}/location", {"location_id": int(other["id"])})
+        assert (moved["location_id"], moved["location_name"]) == (int(other["id"]), other["name"])
+        assert [l["barcode"] for l in moved["lines"]] == ["TEST-MOVE"]
+        assert scan_sessions.get_session(elsewhere["id"]) is None
+
     @pytest.mark.asyncio
     async def test_off_hint_for_a_misread_barcode(self, scan_api):
         res = await scan_api.get("off/4000000000001")  # wrong check digit: no lookup
@@ -189,6 +197,7 @@ class TestScanSessions:
         res = await scan_api.get("http://test/scan")
         assert res.status_code == 200
         assert "BarcodeDetector" in res.text
+        assert "__VERSION__" not in res.text and "#scanner-page" in res.text
 
 
 class TestPackageSize:
