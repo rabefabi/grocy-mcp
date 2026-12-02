@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from ..utils.annotations import READ_ONLY
+from ..utils.barcodes import find_barcode, shape_barcode
 from ..utils.shape import names_by_id, shape_response
 
 if TYPE_CHECKING:
@@ -44,11 +45,12 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
     def get_products(
         query: str = "",
         details: bool = False,
+        barcode: str = "",
         limit: int | None = None,
         offset: int = 0,
     ) -> dict[str, Any]:
         """
-        Search for products by name.
+        Search for products by name, or find the product owning a barcode.
 
         Products are sorted by name; limit and offset page through them.
         To browse the whole catalog, page with a limit (e.g. 50).
@@ -56,9 +58,13 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         Args:
             query: Search term to filter products by name (case-insensitive).
                    Leave empty to list all products.
-            details: Also return each product's unit conversions. Narrow the
-                     query first; details for every product make a large
-                     response.
+            details: Also return each product's unit conversions and
+                     barcodes. Narrow the query first; details for every
+                     product make a large response.
+            barcode: Exact barcode (an EAN or any other barcode text, matched
+                     trimmed, with whitespace collapsed and ignoring case).
+                     Returns the one product that carries it, with its
+                     barcodes, or no product.
             limit: Maximum number of products to return; all if omitted
             offset: Number of products to skip before the first returned one
 
@@ -73,7 +79,9 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             product also carries unit_conversions: id, product_id (null for
             a conversion that applies to all products), from_qu_id,
             from_qu_name, to_qu_id, to_qu_name and factor (1 from unit =
-            factor to units).
+            factor to units), and barcodes: id, barcode, amount (package
+            size in qu_id), qu_id, qu_name and note. A barcode lookup always
+            includes barcodes.
         """
         # Grocy API does not support query param on /api/objects/products
         # Fetch all and filter client-side
@@ -81,6 +89,11 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             return {"error": "limit and offset must not be negative"}
         all_products = client.get("/api/objects/products")
         products = all_products
+        if barcode:
+            hit = find_barcode(client, barcode)
+            if hit is None:
+                return {"total": 0, "items": []}
+            products = [p for p in products if p["id"] == hit["product_id"]]
         if query:
             query_lower = query.lower()
             products = [
@@ -124,6 +137,14 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
                     c
                     for c in conversions
                     if c.get("product_id") in (None, product["id"])
+                ]
+        if details or barcode:
+            barcodes = client.get("/api/objects/product_barcodes")
+            for product in shaped:
+                product["barcodes"] = [
+                    shape_barcode(b, unit_names)
+                    for b in barcodes
+                    if b.get("product_id") == product["id"]
                 ]
         return {"total": total, "items": shaped}
 

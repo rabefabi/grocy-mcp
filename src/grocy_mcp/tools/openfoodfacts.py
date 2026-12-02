@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 import httpx
 
 from ..utils.annotations import READ_ONLY
+from ..utils.barcodes import invalid_gtin_reason
 
 if TYPE_CHECKING:
     from mcp.server.fastmcp import FastMCP
@@ -26,6 +27,16 @@ MAX_RETRIES = 3
 INITIAL_BACKOFF = 0.5  # seconds
 BACKOFF_MULTIPLIER = 2.0
 RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
+
+
+def _package_fields(product: dict[str, Any]) -> dict[str, Any]:
+    """Brand and package size of an Open Food Facts product."""
+    return {
+        "brands": product.get("brands"),
+        "quantity": product.get("quantity"),
+        "product_quantity": product.get("product_quantity"),
+        "product_quantity_unit": product.get("product_quantity_unit"),
+    }
 
 
 def _is_retryable_error(exc: Exception) -> bool:
@@ -99,8 +110,13 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         Returns:
             If barcode provided: Single product result with nutritional data
             If query provided: List of up to 5 product matches
-            Fields: product_name, barcode, calories (kcal/100g),
-                   protein, fat, carbs (all per 100g), image_url
+            Fields: product_name, barcode, brands, quantity (package size as
+                   printed, e.g. "500 g"), product_quantity and
+                   product_quantity_unit (the same as number and unit),
+                   calories (kcal/100g), protein, fat, carbs (all per 100g),
+                   image_url. Fields Open Food Facts lacks are null.
+            A barcode that fails the GTIN check digit gives status
+            "invalid_barcode" without a lookup: re-read the digits.
         """
         if barcode:
             return _lookup_by_barcode(barcode)
@@ -111,6 +127,9 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
 
     def _lookup_by_barcode(barcode: str) -> dict[str, Any]:
         """Look up a product by its barcode."""
+        reason = invalid_gtin_reason(barcode)
+        if reason:
+            return {"status": "invalid_barcode", "barcode": barcode, "message": reason}
         url = f"{OFF_API_BASE}/api/v0/product/{barcode}.json"
         response, error = _make_request_with_retry(url)
         
@@ -146,6 +165,7 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
                 "status": "found",
                 "product_name": product.get("product_name", "Unknown"),
                 "barcode": product.get("code", barcode),
+                **_package_fields(product),
                 "calories_per_100g": product.get("nutriments", {}).get(
                     "energy-kcal_100g"
                 ),
@@ -208,6 +228,7 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
                     {
                         "product_name": product.get("product_name", "Unknown"),
                         "barcode": product.get("code"),
+                        **_package_fields(product),
                         "calories_per_100g": product.get("nutriments", {}).get(
                             "energy-kcal_100g"
                         ),

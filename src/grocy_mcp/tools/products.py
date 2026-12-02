@@ -8,6 +8,12 @@ from typing import TYPE_CHECKING, Any
 import httpx
 
 from ..utils.annotations import DESTRUCTIVE, WRITE
+from ..utils.barcodes import (
+    clean_barcode,
+    find_barcode,
+    invalid_gtin_reason,
+    shape_barcode,
+)
 from ..utils.resolve import (
     int_or_none,
     resolution_error,
@@ -530,3 +536,133 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
                 "error": str(exc),
                 "suggestion": "Verify unit IDs and conversion factor",
             }
+
+    @mcp.tool(annotations=WRITE)
+    def add_product_barcode(
+        barcode: str,
+        product_name: str = "",
+        product_id: int | None = None,
+        amount: float | None = None,
+        unit_name: str = "",
+        note: str = "",
+    ) -> dict[str, Any]:
+        """
+        Attach a barcode to a product.
+
+        One product can carry many barcodes: when the variety does not matter
+        to the household, give each variety its own barcode on one product
+        instead of creating a product per variety. A barcode belongs to at
+        most one product. Barcodes are stored trimmed with inner whitespace
+        collapsed, and compare that way and ignoring case.
+
+        Args:
+            barcode: The barcode text: an EAN/GTIN read from the package, or
+                any other code. All-digit codes of 8, 12, 13 or 14 digits must
+                pass the GTIN check digit.
+            product_name: Product name; it must match exactly or nearly,
+                          otherwise the result lists the candidate matches
+            product_id: Product ID; if given with product_name, both must name
+                the same product
+            amount: Package size in unit_name, e.g. 500 for a 500 ml bottle
+                when the product is stocked in ml. Scanning the barcode then
+                books that amount.
+            unit_name: Unit of amount; defaults to the product's stock unit
+            note: Brand or variety. Grocy copies it onto stock entries booked
+                with this barcode.
+
+        Returns:
+            status "success" with the new barcode (id, barcode, amount, qu_id,
+            qu_name, note) and product_id/product_name; status "unchanged"
+            when the product already carries the barcode; status "error" when
+            the barcode fails the check digit or belongs to another product
+            (named in existing_product).
+        """
+        code = clean_barcode(barcode)
+        if not code:
+            return {"status": "error", "error": "barcode must not be empty"}
+        reason = invalid_gtin_reason(code)
+        if reason:
+            return {"status": "error", "error": reason}
+
+        resolved_product = _resolve_product(
+            client, product_name, product_id, required=True
+        )
+        if not resolved_product["ok"]:
+            return {"status": "error", **resolution_error(resolved_product)}
+        product = client.get(f"/api/objects/products/{int(resolved_product['id'])}")
+        unit_names = names_by_id(client.get("/api/objects/quantity_units"))
+
+        existing = find_barcode(client, code)
+        if existing is not None:
+            owner_id = int(existing["product_id"])
+            if owner_id == int(product["id"]):
+                return {
+                    "status": "unchanged",
+                    "message": f"Product '{product['name']}' already has barcode '{existing['barcode']}'",
+                    "product_id": owner_id,
+                    "product_name": product["name"],
+                    "barcode": shape_barcode(existing, unit_names),
+                }
+            owner = client.get(f"/api/objects/products/{owner_id}")
+            return {
+                "status": "error",
+                "error": f"Barcode '{existing['barcode']}' already belongs to product '{owner['name']}' (ID {owner_id})",
+                "existing_product": {"id": owner_id, "name": owner["name"]},
+                "suggestion": (
+                    "Use that product, or if it is a duplicate of this one, "
+                    "remove the barcode there first (remove_product_barcode)"
+                ),
+            }
+
+        resolved_unit = _resolve_unit(client, unit_name, None)
+        if not resolved_unit["ok"]:
+            return {"status": "error", **resolution_error(resolved_unit)}
+        payload: dict[str, Any] = {
+            "product_id": int(product["id"]),
+            "barcode": code,
+            "qu_id": int(resolved_unit["id"] or product["qu_id_stock"]),
+        }
+        if amount is not None:
+            payload["amount"] = amount
+        if note:
+            payload["note"] = note
+        try:
+            created = client.post("/api/objects/product_barcodes", payload)
+        except Exception as exc:
+            log.error("Failed to add barcode '%s': %s", code, exc)
+            return {"status": "error", "error": str(exc)}
+        row = {"id": int(created["created_object_id"]), **payload}
+        return {
+            "status": "success",
+            "product_id": int(product["id"]),
+            "product_name": product["name"],
+            "barcode": shape_barcode(row, unit_names),
+        }
+
+    @mcp.tool(annotations=DESTRUCTIVE)
+    def remove_product_barcode(barcode: str) -> dict[str, Any]:
+        """
+        Remove a barcode from the product that carries it.
+
+        The barcode is matched trimmed, with whitespace collapsed and
+        ignoring case. The product and its stock stay.
+
+        Returns:
+            status "success" with the removed barcode and the product_id and
+            product_name it belonged to, or status "error" when no product
+            carries the barcode.
+        """
+        existing = find_barcode(client, barcode)
+        if existing is None:
+            return {
+                "status": "error",
+                "error": f"No product has barcode '{clean_barcode(barcode)}'",
+            }
+        client.delete(f"/api/objects/product_barcodes/{int(existing['id'])}")
+        product = client.get(f"/api/objects/products/{int(existing['product_id'])}")
+        return {
+            "status": "success",
+            "removed": existing["barcode"],
+            "product_id": int(existing["product_id"]),
+            "product_name": product["name"],
+        }

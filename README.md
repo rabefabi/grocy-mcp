@@ -10,7 +10,7 @@ An [MCP (Model Context Protocol)](https://modelcontextprotocol.io) server that l
 - **Shopping list** — view, add, remove, add a recipe's missing ingredients
 - **Recipes** — search, check fulfillment against stock, create and edit, add ingredients, upload images, consume a cooked recipe
 - **Meal plan** — view, add and remove entries
-- **Product database** — create and update products, quantity-unit conversions, Open Food Facts lookup
+- **Product database** — create and update products, barcodes (look up, add, remove), quantity-unit conversions, Open Food Facts lookup
 
 Tools accept human-readable names and resolve them to Grocy IDs. Ambiguous matches are surfaced instead of guessed.
 

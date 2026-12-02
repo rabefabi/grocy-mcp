@@ -21,6 +21,9 @@ a change in `X` adds features or contains breaking changes, so read it first.
 - `create_meal_plan_entry` takes `servings` per entry (default: the recipe's base servings). Before, every entry was planned for 1 serving.
 - `get_meal_plan` returns `section_id` and `section_name`, the meal type of each entry.
 - `get_recipes_fulfillment` returns `ingredient_count` per recipe, counting the ingredients of nested recipes too.
+- `get_products(barcode=...)` finds the product carrying a barcode (trimmed, whitespace collapsed, ignoring case) and returns its `barcodes`; `get_products(details=True)` returns the barcodes of each product too.
+- `add_product_barcode` attaches a barcode to a product, with package size, unit and note, and stores it with whitespace collapsed. It names the product that already carries the barcode, and rejects all-digit barcodes with a wrong GTIN check digit. `remove_product_barcode` removes one.
+- `lookup_product_openfoodfacts` returns `brands` and the package size (`quantity`, `product_quantity`, `product_quantity_unit`), and reports a barcode with a wrong GTIN check digit as `invalid_barcode`.
 - `create_quantity_unit_conversion` takes units and the product by name (`from_unit_name`, `to_unit_name`, `product_name`) as well as by ID.
 - `create_product` takes a parent product (name or ID), `description` and `min_stock_amount`. `update_product` takes `min_stock_amount`, `move_on_open`, a default consume location (name or ID), `default_best_before_days_after_open` and the parent product by name (`parent_product_name`).
 - `update_recipe_ingredient` changes one ingredient (amount, unit, note, group, optional) and `remove_recipe_ingredient` removes one; both take the ingredient `id` from `get_recipes(details=True)`.
