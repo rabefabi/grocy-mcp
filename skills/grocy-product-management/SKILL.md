@@ -53,6 +53,7 @@ Each Grocy product has:
 ### Unit Operations
 
 - `create_quantity_unit_conversion(factor=..., from_unit_name=..., from_qu_id=..., to_unit_name=..., to_qu_id=..., product_name=..., product_id=...)` — create a unit conversion (1 from unit = factor to units), units and product by name or ID; without a product it applies to all products. Grocy adds the inverse conversion itself. If the conversion between these units already exists, its factor is replaced (`status: "updated"`, `previous_factor`); use this to correct a wrong factor, such as the 1:1 conversion Grocy creates for a new product.
+- `delete_quantity_unit_conversion(from_unit_name=..., from_qu_id=..., to_unit_name=..., to_qu_id=..., product_name=..., product_id=...)` — delete a conversion and its inverse, e.g. a contradicting second one (jar → ml next to jar → g). Without a product only a global conversion is deleted; when none matches, the error lists `existing_conversions`.
 
 Tools that change data accept a product name (also a parent product) only when it matches exactly or nearly: "oat" does not become "Oat milk". Otherwise they return the candidate `matches`; ask the user, or pass the exact name or the ID.
 

@@ -38,6 +38,42 @@ _PRODUCT_KEEP = {
 _CONVERSION_KEEP = {"id", "product_id", "from_qu_id", "to_qu_id", "factor"}
 
 
+def _add_names(
+    client: GrocyClient, shaped: list[dict[str, Any]], all_products: list[dict[str, Any]]
+) -> dict[Any, str | None]:
+    """Add location, product group, parent and unit names next to their IDs.
+
+    Returns the unit names by ID for further shaping.
+    """
+    product_names = names_by_id(all_products)
+    location_names = names_by_id(client.get("/api/objects/locations"))
+    group_names = names_by_id(client.get("/api/objects/product_groups"))
+    unit_names = names_by_id(client.get("/api/objects/quantity_units"))
+    for product in shaped:
+        product["location_name"] = location_names.get(product.get("location_id"))
+        product["product_group_name"] = group_names.get(
+            product.get("product_group_id")
+        )
+        product["parent_product_name"] = product_names.get(
+            product.get("parent_product_id")
+        )
+        for role in ("stock", "purchase", "consume"):
+            product[f"qu_{role}_name"] = unit_names.get(
+                product.get(f"qu_id_{role}")
+            )
+    return unit_names
+
+
+def shape_product(client: GrocyClient, product_id: int) -> dict[str, Any]:
+    """One product shaped like an entry of get_products (without details)."""
+    all_products = client.get("/api/objects/products")
+    shaped = shape_response(
+        [p for p in all_products if int(p["id"]) == product_id], _PRODUCT_KEEP
+    )
+    _add_names(client, shaped, all_products)
+    return shaped[0]
+
+
 def register(mcp: FastMCP, client: GrocyClient) -> None:
     """Register lookup tools."""
 
@@ -106,22 +142,7 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         if not shaped:
             return {"total": total, "items": shaped}
 
-        product_names = names_by_id(all_products)
-        location_names = names_by_id(client.get("/api/objects/locations"))
-        group_names = names_by_id(client.get("/api/objects/product_groups"))
-        unit_names = names_by_id(client.get("/api/objects/quantity_units"))
-        for product in shaped:
-            product["location_name"] = location_names.get(product.get("location_id"))
-            product["product_group_name"] = group_names.get(
-                product.get("product_group_id")
-            )
-            product["parent_product_name"] = product_names.get(
-                product.get("parent_product_id")
-            )
-            for role in ("stock", "purchase", "consume"):
-                product[f"qu_{role}_name"] = unit_names.get(
-                    product.get(f"qu_id_{role}")
-                )
+        unit_names = _add_names(client, shaped, all_products)
         if details:
             conversions = shape_response(
                 client.get("/api/objects/quantity_unit_conversions"),

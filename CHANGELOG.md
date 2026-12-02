@@ -9,6 +9,7 @@ a change in `X` adds features or contains breaking changes, so read it first.
 
 ### Added
 
+- `delete_quantity_unit_conversion` deletes a unit conversion and its inverse, units and product by name or ID; when none matches, the error lists the existing conversions.
 - New skill `grocy-inventory-count`: counting a location by dictation or with the scanner page, including misread barcodes, rescans, package sizes, moved stock and opened packages. `grocy-inventory-management` points to it.
 - `add_product_barcode` on a barcode the product already has sets its package size (`amount`, `unit_name`) or `note` and returns `status: "updated"`. Before, it changed nothing.
 - Scanner page at `/scan` for inventories: pick a location, scan packages with the phone camera (or type codes), add products without a barcode by name (also names Grocy does not know yet, reported as `unknown_names`), enter opened packages as fractions (the opened one ¼, ½ or ¾ full) or as an amount in the stock unit, set a line to 0 to leave it out, press Done. The camera accepts a code only when two reads in a row agree. Each recognised code flashes the screen and shows the product name; unknown codes show the Open Food Facts name and can get a name hint. `get_scan_session` compares the counts to the stock in that location (packages, counted, current and change per product, stock of the product in other locations, unknown barcodes with the user's name hint, products not scanned); `set_stock_amount(scan_session_id=...)` books them and deletes the session. Sessions are kept in `DATA_DIR`; a new session replaces the old one of its location.
@@ -71,6 +72,8 @@ a change in `X` adds features or contains breaking changes, so read it first.
 
 ### Fixed
 
+- `update_product` returns the updated product (shaped like `get_products`, names next to IDs) instead of `"product": null`.
+- Grocy server errors (5xx) and an unreachable Grocy return `status: "error"` with a suggestion to retry, also when they occur while resolving names. Error messages no longer contain the Grocy URL.
 - `add_recipe_ingredients` treats an empty `qu_id` string as no unit ID. Before, it failed together with `unit_name` and was passed on to Grocy as the unit ID without it.
 - `upload_recipe_image` failed on every upload: the file name in the upload URL is now base64-encoded, as Grocy requires.
 - `get_recipes` and `get_recipes_fulfillment` no longer list Grocy's internal meal plan recipes (negative IDs), and recipe names resolve to user recipes only.

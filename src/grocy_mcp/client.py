@@ -18,7 +18,14 @@ log = logging.getLogger("grocy_mcp")
 
 
 class GrocyAPIError(httpx.HTTPStatusError):
-    """An error response from Grocy; the message is Grocy's own ``error_message``."""
+    """An error response from Grocy; the message is Grocy's own ``error_message``.
+
+    Without one, the message names the status only, never the URL.
+    """
+
+
+class GrocyUnavailableError(httpx.TransportError):
+    """Grocy could not be reached (connection refused, timeout, …)."""
 
 
 def _raise_for_status(response: httpx.Response) -> None:
@@ -30,10 +37,8 @@ def _raise_for_status(response: httpx.Response) -> None:
     except ValueError:
         body = None
     detail = body.get("error_message") if isinstance(body, dict) else None
-    if not detail:
-        response.raise_for_status()
     raise GrocyAPIError(
-        f"Grocy error {response.status_code}: {detail}",
+        f"Grocy error {response.status_code}: {detail or response.reason_phrase}",
         request=response.request,
         response=response,
     )
@@ -87,7 +92,12 @@ class GrocyClient:
         json_body: dict[str, Any] | None = None,
     ) -> Any:
         with self._make_client() as c:
-            response = c.request(method, path, params=params, json=json_body)
+            try:
+                response = c.request(method, path, params=params, json=json_body)
+            except httpx.TransportError as exc:
+                raise GrocyUnavailableError(
+                    f"Grocy is not reachable ({type(exc).__name__})"
+                ) from exc
             _raise_for_status(response)
             return self._parse_response(response)
 
