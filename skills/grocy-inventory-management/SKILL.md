@@ -3,12 +3,14 @@ name: grocy-inventory-management
 description: >
   Track pantry inventory in Grocy. Handles viewing stock by location, logging
   grocery purchases, consuming products, marking products as opened, moving
-  stock between locations, and identifying expiring items. Use this skill whenever the user wants to check
+  stock between locations, counting a location (inventory), and identifying
+  expiring items. Use this skill whenever the user wants to check
   what's in their fridge/freezer/pantry, log groceries, record consumption,
   mark items as opened, or check what's about to expire. Also trigger when the
   user says "I just went shopping", "what's in my fridge", "what's expiring",
   "I used the milk", "I opened the yogurt", "I moved the chicken to the
-  fridge", or discusses any stock management. When the user has a receipt
+  fridge", "let's do an inventory of the pantry", "there are only 2 cans
+  left", or discusses any stock management. When the user has a receipt
   (eBon, PDF or photo of a receipt), use grocy-receipt-import instead.
   For creating new products, use the grocy-product-management skill instead.
   For recipe-related searches, use the grocy-recipe-discovery skill.
@@ -21,6 +23,7 @@ Help the user track what they have on hand and manage consumption. This skill co
 - Pantry visibility — "What's in my fridge?"
 - Log purchases — "I just went shopping" (with a receipt — eBon, PDF or photo — use **grocy-receipt-import** instead)
 - Consume products — "I used the milk"
+- Inventory — "Let's count the pantry"
 
 ## Before You Start
 
@@ -50,6 +53,8 @@ All interactions with Grocy go through MCP tools — never call raw API endpoint
 - `consume_product(product_name=..., product_id=..., amount=..., spoiled=...)` — log consumption or waste. If `spoiled=True`, records as waste rather than regular consumption.
 - `open_product(product_name=..., product_id=..., amount=...)` — mark a product as opened. Triggers the "days after open" countdown if configured on the product.
 - `transfer_product(product_name=..., product_id=..., amount=..., from_location=..., to_location=...)` — move stock from one location to another (locations by name or ID). Use it when the user moves food, e.g. from the freezer to the fridge to thaw; don't consume and re-purchase, which would lose the original dates.
+
+- `set_stock_amount(items=[{product_name, amount, unit}], location_name=...)` — set the stock of products in one location to the counted amounts (an inventory). Only that location changes; the same product elsewhere stays. `amount` is in the product's stock unit unless `unit` is given (e.g. `unit="can"` for a product stocked in g); `amount=0` removes the product from the location. Books nothing unless every item resolves (`status: "rejected"` lists the items with an error). The result shows `before`, `after` and `change` per item. A lower count is booked as consumption from that location, a higher one as an inventory correction; both can be undone in Grocy's stock journal.
 
 ### Lookups
 
@@ -165,11 +170,23 @@ Agent: transfer_product(product_name="Chicken breast", amount=1, from_location="
 
 Check the amount in the source location first with `get_stock(product_name=..., location_name=...)` if the user doesn't say how much.
 
+## Workflow: Inventory ("Let's count the pantry")
+
+Use `set_stock_amount`, not `consume_product`/`purchase_product`, when the user tells you what *is there* rather than what they used or bought.
+
+1. Fix the location first ("Which location are we counting?").
+2. Read the current stock there: `get_stock(location_name=...)`.
+3. Collect the counts as the user goes. Products without a barcode or name match: resolve them as in **grocy-product-management** before booking.
+4. Before booking, show a summary: per product the current and the counted amount, and the products Grocy lists in that location that the user did not mention. Ask whether those are gone (count 0) or were just skipped.
+5. After the user confirms, book all counts in one `set_stock_amount(...)` call, including the confirmed zeros.
+
+A count of one product in passing ("there are only 2 cans of corn left in the pantry") is a one-item `set_stock_amount`; no summary needed.
+
 ## Known Limitations
 
 ### No Stock Entry Updates
 
-**The Grocy MCP server does not currently support updating existing stock entries** (e.g., correcting an expiry date or amount after purchase).
+**The Grocy MCP server does not currently support updating existing stock entries** (e.g., correcting an expiry date after purchase). A wrong amount is fixed with `set_stock_amount` for its location.
 
 If the user needs to correct a stock entry:
 1. Acknowledge the limitation
@@ -209,6 +226,8 @@ get_stock(status="expiring")  # Confirm expiring items flagged correctly
 | "I bought groceries" | With a receipt: grocy-receipt-import. Otherwise multiple `purchase_product()` calls |
 | "I used [item]" | `consume_product(product_name="[item]")` |
 | "I threw out [item]" | `consume_product(product_name="[item]", spoiled=True)` |
+| "Only 2 [item] left in the pantry" | `set_stock_amount(location_name="Pantry", items=[{"product_name": "[item]", "amount": 2}])` |
+| "Let's count the fridge" | Inventory workflow above |
 | "I opened [item]" | `open_product(product_name="[item]")` |
 | "I moved [item] to the fridge" | `transfer_product(product_name="[item]", from_location=..., to_location="Refrigerator")` |
 
