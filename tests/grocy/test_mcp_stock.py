@@ -117,12 +117,19 @@ class TestGrocyStockMCP:
                 "consume_product", product_id=product_id, amount=1.0
             )
             assert consumed.get("status") == "success", consumed
+            assert consumed["product_id"] == product_id
+            assert consumed["amount"] == 1.0
+            assert consumed["unit_name"]
+            assert consumed["spoiled"] is False
+            assert consumed["transaction_id"]
+            assert "result" not in consumed
 
             after_rows = (await call_tool("get_stock"))["items"]
             after_total = _total_amount(after_rows, product_id)
 
             # Grocy applies exact deductions, but we allow tiny float drift.
             assert after_total <= before_total - 0.99
+            assert consumed["remaining"] == pytest.approx(after_total)
         finally:
             if product_id is not None:
                 api_delete(f"/api/objects/products/{product_id}")

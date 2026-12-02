@@ -452,7 +452,10 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             spoiled: If True, records as waste/spoilage
 
         Returns:
-            Confirmation with product name, amount consumed, and remaining stock
+            status "success" with product_id, product_name, amount (consumed,
+            in the stock unit), unit_name, spoiled, remaining (the product's
+            stock afterwards, all locations) and transaction_id (to undo the
+            booking in Grocy).
         """
         resolved_product = resolve_object(
             client,
@@ -470,11 +473,24 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         body = {"amount": amount, "spoiled": spoiled}
 
         try:
-            result = client.post(f"/api/stock/products/{product_id}/consume", body)
-            return {"status": "success", "result": result}
+            log_rows = client.post(f"/api/stock/products/{product_id}/consume", body)
         except Exception as e:
             log.error("Failed to consume product %s: %s", product_id, e)
             return {"status": "error", "error": str(e)}
+        details = client.get(f"/api/stock/products/{product_id}")
+        rows = log_rows if isinstance(log_rows, list) else []
+        return {
+            "status": "success",
+            "product_id": product_id,
+            "product_name": details["product"]["name"],
+            "amount": round(-sum(float(r.get("amount") or 0) for r in rows), 6) or amount,
+            "unit_name": (details.get("quantity_unit_stock") or {}).get("name"),
+            "spoiled": spoiled,
+            "remaining": float(details.get("stock_amount") or 0),
+            "transaction_id": next(
+                (r.get("transaction_id") for r in rows if r.get("transaction_id")), None
+            ),
+        }
 
     @mcp.tool(annotations=WRITE)
     def open_product(

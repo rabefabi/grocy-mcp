@@ -42,6 +42,7 @@ a change in `X` adds features or contains breaking changes, so read it first.
 
 ### Changed
 
+- `consume_product` returns product name, amount consumed in the stock unit, `spoiled`, the remaining stock and the transaction ID instead of raw journal rows.
 - `get_master_data` returns only the documented fields (locations: `id`, `name`, `description`, `is_freezer`; quantity units: `id`, `name`, `name_plural`, `description`; product groups: `id`, `name`, `description`).
 - Open Food Facts lookups are cached per barcode (shared by `lookup_product_openfoodfacts` and the scanner page; failures for 5 minutes), are not retried on HTTP 429, and send a User-Agent naming grocy-mcp.
 - The product management skill says how detailed to track: packaged goods in their container unit with one conversion to g or ml, loose produce in pieces with a kg conversion, no extra units such as slices, and no guessed package sizes. It decides between one product with several barcodes, a parent with children (only when a recipe asks for a specific variety) and separate products, and shows how to merge a duplicate. The receipt import, recipe import and household profile skills follow it.
