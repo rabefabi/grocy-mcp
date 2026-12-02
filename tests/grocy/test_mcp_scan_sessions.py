@@ -169,3 +169,43 @@ class TestScanSessions:
         res = await scan_api.get("http://test/scan")
         assert res.status_code == 200
         assert "BarcodeDetector" in res.text
+
+
+class TestPackageSize:
+    @pytest.mark.asyncio
+    async def test_no_package_size_for_products_bought_by_measure(
+        self, scan_api, call_tool, api_get, api_post, api_delete, name_factory, two_locations
+    ):
+        """A product bought in g, with a barcode without amount: 1 package is not 1 g."""
+        counted, _ = two_locations
+        units = {u["name"]: int(u["id"]) for u in api_get("/api/objects/quantity_units")}
+        if not {"g", "kg"} <= units.keys():
+            pytest.skip("Units g and kg required; seed data required")
+        g, kg = units["g"], units["kg"]
+        conversion_id = product_id = None
+        code = f"TEST-{time.time_ns()}"
+        try:
+            # A conversion for all products marks g as a measure unit.
+            conversion_id = int(api_post(
+                "/api/objects/quantity_unit_conversions",
+                {"from_qu_id": kg, "to_qu_id": g, "factor": 1000},
+            )["created_object_id"])
+            product_id = int(api_post("/api/objects/products", {
+                "name": name_factory("raisins"), "qu_id_stock": g, "qu_id_purchase": g,
+                "qu_id_consume": g, "location_id": int(counted["id"]),
+            })["created_object_id"])
+            api_post("/api/objects/product_barcodes", {"product_id": product_id, "barcode": code})
+
+            sid = (await _post(scan_api, "sessions", {"location_id": int(counted["id"])}))["id"]
+            page = await _post(scan_api, f"sessions/{sid}/lines", {"barcode": code, "count": 0.5})
+            [line] = page["lines"]
+            assert (line["per_package"], line["stock_amount"]) == (None, None)
+
+            summary = await call_tool("get_scan_session", session_id=sid)
+            [product] = summary["products"]
+            assert product["counted"] is None and "issue" in product
+        finally:
+            if product_id is not None:
+                api_delete(f"/api/objects/products/{product_id}")
+            if conversion_id is not None:
+                api_delete(f"/api/objects/quantity_unit_conversions/{conversion_id}")

@@ -120,7 +120,8 @@ const fmt = (n) => Number(n).toLocaleString(undefined, { maximumFractionDigits: 
 const parse = (s) => Number(String(s).trim().replace(",", "."));
 const ident = (l) => (l.barcode ? { barcode: l.barcode } : { product_id: l.product_id });
 const label = (l) => l.product_name || "Unknown barcode";
-const qtyText = (l) => (l.amount != null ? `${fmt(l.amount)} ${l.unit_name || ""}`.trim() : fmt(l.count));
+const qtyText = (l) => (l.amount != null ? `${fmt(l.amount)} ${l.unit_name || ""}`.trim()
+  : !l.per_package && l.unit_name ? `${fmt(l.count)} ?` : fmt(l.count));  // ?: tap to enter the amount
 
 function status(text) { $("status").textContent = text; }
 
@@ -182,9 +183,10 @@ function openQty(line) {
   $("qtyTitle").textContent = label(line);
   $("unitName").textContent = line.unit_name || "";
   $("unitMode").hidden = !line.unit_name;
-  const mode = line.amount != null ? "amount" : "count";
+  // Without a package size, packages cannot be converted: ask for the amount.
+  const mode = line.amount != null || (!line.per_package && line.unit_name) ? "amount" : "count";
   $("qtyForm").mode.value = mode;
-  $("qtyValue").value = fmt(line.amount != null ? line.amount : line.count);
+  $("qtyValue").value = line.amount != null ? fmt(line.amount) : mode === "amount" ? "" : fmt(line.count);
   syncMode();
   $("qty").showModal();
 }
@@ -194,7 +196,7 @@ function syncMode() {
   $("quick").hidden = amountMode;
   const l = editing;
   $("qtyHint").textContent = amountMode
-    ? `Total in ${l.unit_name}${l.per_package ? `, one package = ${fmt(l.per_package)}` : ""}`
+    ? `Total in ${l.unit_name}${l.per_package ? `, one package = ${fmt(l.per_package)}` : " (package size unknown)"}`
     : l.per_package && l.unit_name ? `One package = ${fmt(l.per_package)} ${l.unit_name}` : "";
 }
 

@@ -167,20 +167,42 @@ def delete_session(session_id: str) -> bool:
         return True
 
 
+def measure_units(client: GrocyClient) -> set[int]:
+    """Units with a conversion for all products, such as g and kg or ml and l.
+
+    One of them is a measure, never a package: a product bought in g has no
+    package size until its barcode carries one. Container units (can, pack)
+    have only product-specific conversions.
+    """
+    return {
+        int(qu)
+        for c in client.get("/api/objects/quantity_unit_conversions")
+        if c.get("product_id") is None
+        for qu in (c["from_qu_id"], c["to_qu_id"])
+    }
+
+
 def per_package(
-    product: dict[str, Any], barcode_row: dict[str, Any] | None, factors: Factors
+    product: dict[str, Any],
+    barcode_row: dict[str, Any] | None,
+    factors: Factors,
+    measures: set[int],
 ) -> float | None:
     """Stock amount one package stands for; None if unknown.
 
     The barcode's amount (package size) in its unit, otherwise one purchase
-    unit of the product; converted to the stock unit.
+    unit of the product unless that is a measure unit (1 g is no package);
+    converted to the stock unit.
     """
     pid = int(product["id"])
     stock_qu = int(product["qu_id_stock"])
     if barcode_row and barcode_row.get("amount"):
         qu = int(barcode_row.get("qu_id") or stock_qu)
         return convert(factors, pid, float(barcode_row["amount"]), qu, stock_qu)
-    return convert(factors, pid, 1.0, int(product.get("qu_id_purchase") or stock_qu), stock_qu)
+    purchase_qu = int(product.get("qu_id_purchase") or stock_qu)
+    if purchase_qu in measures:
+        return None
+    return convert(factors, pid, 1.0, purchase_qu, stock_qu)
 
 
 def resolve_lines(client: GrocyClient, session: dict[str, Any]) -> list[dict[str, Any]]:
@@ -199,6 +221,7 @@ def resolve_lines(client: GrocyClient, session: dict[str, Any]) -> list[dict[str
     products = {int(p["id"]): p for p in client.get("/api/objects/products")}
     unit_names = names_by_id(client.get("/api/objects/quantity_units"))
     factors = conversion_factors(client)
+    measures = measure_units(client)
 
     resolved = []
     for key, line in session["lines"].items():
@@ -217,7 +240,7 @@ def resolve_lines(client: GrocyClient, session: dict[str, Any]) -> list[dict[str
             "stock_amount": None,
         }
         if product:
-            size = per_package(product, row, factors)
+            size = per_package(product, row, factors, measures)
             out["unit_name"] = unit_names.get(product.get("qu_id_stock"))
             out["per_package"] = size
             if line["amount"] is not None:
