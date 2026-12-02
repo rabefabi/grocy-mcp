@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from mcp.server.fastmcp import FastMCP
 
-from . import __version__, health
+from . import __version__, health, scan_sessions
 from .client import GrocyClient
 from .config import get_settings, setup_logging
 from .tools import register_all
@@ -51,5 +51,6 @@ def create_app() -> FastMCP:
     client = GrocyClient()
     register_all(mcp, client)
     health.register(mcp, client)
+    scan_sessions.register(mcp, client)
 
     return mcp

@@ -18,6 +18,7 @@ class Settings:
     grocy_api_token: str
     log_level: str = "info"
     mcp_port: int = 8000
+    data_dir: str = "data"
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -28,6 +29,7 @@ class Settings:
         grocy_api_token = os.getenv("GROCY_API_TOKEN", "")
         log_level = os.getenv("LOG_LEVEL", "info").lower()
         mcp_port = int(os.getenv("MCP_PORT", "8000"))
+        data_dir = os.getenv("DATA_DIR", "data")
 
         if not grocy_url:
             raise ValueError("GROCY_URL environment variable not set")
@@ -39,6 +41,7 @@ class Settings:
             grocy_api_token=grocy_api_token,
             log_level=log_level,
             mcp_port=mcp_port,
+            data_dir=data_dir,
         )
 
 

@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, Field
 
+from .. import scan_sessions
 from ..utils.annotations import READ_ONLY, WRITE
 from ..utils.resolve import (
     int_or_none,
@@ -549,6 +550,7 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         items: list[StockCount],
         location_name: str = "",
         location_id: int | None = None,
+        scan_session_id: str = "",
     ) -> dict[str, Any]:
         """
         Set the stock of products in one location to the counted amounts.
@@ -571,6 +573,10 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             location_name: Storage location name (e.g., "Fridge")
             location_id: Storage location ID; if given with location_name,
                          both must name the same location
+            scan_session_id: The scan session these counts come from
+                             (get_scan_session). It is deleted once every
+                             item is booked, so its counts cannot be booked
+                             again over later consumption.
 
         Returns:
             status: "booked", "rejected" (nothing booked; items with an
@@ -578,7 +584,7 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             failure, not_booked the item numbers left).
             location {id, name}; items (item, product_id, product_name,
             before, after, change, unit_name; amounts in the product's
-            stock unit).
+            stock unit). scan_session_deleted when scan_session_id was given.
         """
         resolved_location = resolve_object(
             client,
@@ -595,6 +601,15 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         location = client.get(f"/api/objects/locations/{loc_id}")
         if not items:
             return {"error": "items must not be empty"}
+        if scan_session_id:
+            session = scan_sessions.get_session(scan_session_id)
+            if session is None:
+                return {"error": f"No scan session {scan_session_id}; it may be booked already"}
+            if int(session["location_id"]) != loc_id:
+                return {
+                    "error": f"Scan session {scan_session_id} belongs to location "
+                    f"'{session.get('location_name')}', not '{location.get('name')}'"
+                }
 
         entries = client.get(f"/api/stock/locations/{loc_id}/entries")
         plans = [_plan_count(client, entries, item) for item in items]
@@ -659,8 +674,11 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
                     "unit_name": unit_names.get(product.get("qu_id_stock")),
                 }
             )
-        return {
+        response: dict[str, Any] = {
             "status": "booked",
             "location": {"id": loc_id, "name": location.get("name")},
             "items": booked,
         }
+        if scan_session_id:
+            response["scan_session_deleted"] = scan_sessions.delete_session(scan_session_id)
+        return response

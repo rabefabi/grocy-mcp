@@ -72,10 +72,13 @@ just grocy-mcp-run staging     # runs against the Grocy in .env
 | `GROCY_API_TOKEN` | yes      | API key from Grocy                                   |
 | `LOG_LEVEL`       | no       | `debug`, `info`, `warning`, `error` (default `info`) |
 | `MCP_PORT`        | no       | Port the server listens on (default `8000`)          |
+| `DATA_DIR`        | no       | Directory for scan sessions (default `data`)         |
 
 ## Connecting an MCP client
 
 The server speaks **Streamable HTTP** at `http://<host>:<port>/mcp`. A health endpoint is at `/health`.
+
+A barcode scanner page for inventories is at `/scan`: pick a location, scan every package once with the phone camera (Chrome on Android; other browsers type the codes), press Done, then ask the assistant to book it (`get_scan_session`, `set_stock_amount`). The camera needs HTTPS. The page and its API have no authentication of their own, so serve them only behind a reverse proxy in a trusted network.
 
 Example client config for the standalone Docker setup:
 

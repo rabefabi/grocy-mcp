@@ -180,6 +180,15 @@ Use `set_stock_amount`, not `consume_product`/`purchase_product`, when the user 
 4. Before booking, show a summary: per product the current and the counted amount, and the products Grocy lists in that location that the user did not mention. Ask whether those are gone (count 0) or were just skipped.
 5. After the user confirms, book all counts in one `set_stock_amount(...)` call, including the confirmed zeros.
 
+### With the scanner page
+
+The user can scan a location on the scanner page (`/scan` on the MCP server) instead of dictating. When they say they finished scanning:
+
+1. `get_scan_session()` returns the last finished session: `products` (scans converted to `counted` in the stock unit, next to `current` and `change`), `unknown_barcodes` and `not_scanned`. An old `closed_at` means stale counts: ask before using them.
+2. Resolve `unknown_barcodes` together, after the scanning, not one by one during it: `lookup_product_openfoodfacts`, then `add_product_barcode` to an existing or a new product (see **grocy-product-management**). Call `get_scan_session(session_id=...)` again; they now appear under `products`.
+3. A product with `counted: null` has a barcode without package size: ask how much is there, or set the package size on the barcode.
+4. Show the summary (step 4 above), ask about `not_scanned`, then book everything in one `set_stock_amount(location_id=..., items=..., scan_session_id=...)`. That deletes the session, so book all confirmed counts in this one call.
+
 A count of one product in passing ("there are only 2 cans of corn left in the pantry") is a one-item `set_stock_amount`; no summary needed.
 
 ## Known Limitations

@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Grocy scanner</title>
+<style>
+  :root { color-scheme: light dark; --accent: #2e7d32; --warn: #b26a00; --muted: #888; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 16px/1.4 system-ui, sans-serif; padding: 12px; padding-bottom: 96px; max-width: 640px; margin-inline: auto; }
+  h1 { font-size: 1.2rem; margin: 0 0 12px; }
+  select, input, button { font: inherit; padding: 10px 12px; border-radius: 8px; border: 1px solid #8884; }
+  button { cursor: pointer; background: #8881; }
+  button.primary { background: var(--accent); color: #fff; border-color: transparent; }
+  .row { display: flex; gap: 8px; align-items: center; }
+  .row > .grow { flex: 1; min-width: 0; }
+  #camera { position: relative; margin: 12px 0; border-radius: 12px; overflow: hidden; background: #000; aspect-ratio: 4 / 3; }
+  #camera video { width: 100%; height: 100%; object-fit: cover; display: block; }
+  #camera.hit { outline: 4px solid var(--accent); outline-offset: -4px; }
+  #status { color: var(--muted); margin: 8px 0; min-height: 1.4em; }
+  ul { list-style: none; padding: 0; margin: 12px 0; }
+  li { display: flex; gap: 8px; align-items: center; padding: 8px 0; border-bottom: 1px solid #8883; }
+  li .name { font-weight: 600; overflow-wrap: anywhere; }
+  li .name.unknown { color: var(--warn); }
+  li .code { color: var(--muted); font-size: .85rem; font-family: ui-monospace, monospace; }
+  li .count { min-width: 2ch; text-align: center; font-weight: 700; font-variant-numeric: tabular-nums; }
+  li button { width: 44px; padding: 8px 0; }
+  li.flash { background: #2e7d3222; }
+  footer { position: fixed; inset: auto 0 0 0; padding: 12px; background: Canvas; border-top: 1px solid #8884; }
+  footer .row { max-width: 640px; margin-inline: auto; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<h1>Grocy scanner</h1>
+
+<section id="start">
+  <p>Pick the location you are counting, then scan every package once.</p>
+  <div class="row">
+    <select id="location" class="grow" aria-label="Location"></select>
+    <button id="startBtn" class="primary">Start</button>
+  </div>
+</section>
+
+<section id="scan" hidden>
+  <div class="row"><strong id="locName" class="grow"></strong><span id="total"></span></div>
+  <div id="camera"><video id="video" playsinline muted></video></div>
+  <div id="status"></div>
+  <form id="manual" class="row">
+    <input id="code" class="grow" inputmode="numeric" autocomplete="off" placeholder="Type a barcode">
+    <button>Add</button>
+  </form>
+  <ul id="lines"></ul>
+</section>
+
+<section id="done" hidden>
+  <p><strong>Finished.</strong> Tell your assistant you are done scanning <span id="doneLoc"></span>; it will show you a summary before booking anything.</p>
+  <button id="againBtn">Scan another location</button>
+</section>
+
+<footer id="footer" hidden>
+  <div class="row"><button id="doneBtn" class="primary grow">Done</button></div>
+</footer>
+
+<script>
+const base = location.pathname.replace(/\/?$/, "/") + "api/";
+const $ = (id) => document.getElementById(id);
+let session = null, detector = null, stream = null, pausedUntil = 0;
+
+async function api(path, body) {
+  const res = await fetch(base + path, body === undefined ? {} : {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || res.statusText);
+  return data;
+}
+
+function status(text) { $("status").textContent = text; }
+
+function show(name) {
+  for (const id of ["start", "scan", "done"]) $(id).hidden = id !== name;
+  $("footer").hidden = name !== "scan";
+}
+
+function render(highlight) {
+  $("locName").textContent = session.location_name;
+  const total = session.lines.reduce((n, l) => n + l.count, 0);
+  $("total").textContent = total ? `${total} scanned` : "";
+  const ul = $("lines");
+  ul.replaceChildren(...[...session.lines].reverse().map((l) => {
+    const li = document.createElement("li");
+    if (l.barcode === highlight) li.className = "flash";
+    li.innerHTML = `<div class="grow"><div class="name"></div><div class="code"></div></div>
+      <button aria-label="Minus one">−</button><span class="count"></span><button aria-label="Plus one">+</button>`;
+    const name = li.querySelector(".name");
+    name.textContent = l.product_name || "Unknown barcode";
+    name.classList.toggle("unknown", !l.product_name);
+    li.querySelector(".code").textContent = l.barcode;
+    li.querySelector(".count").textContent = l.count;
+    const [minus, plus] = li.querySelectorAll("button");
+    minus.onclick = () => count(l.barcode, -1);
+    plus.onclick = () => count(l.barcode, 1);
+    return li;
+  }));
+}
+
+async function count(barcode, delta) {
+  try {
+    session = await api(`sessions/${session.id}/scans`, { barcode, delta });
+    render(barcode);
+    const line = session.lines.find((l) => l.barcode === barcode);
+    if (delta > 0) status(`${line?.product_name || "Unknown barcode"} ${barcode} → ${line?.count}`);
+  } catch (e) { status(`Error: ${e.message}`); }
+}
+
+let audio;
+function feedback() {
+  navigator.vibrate?.(60);
+  try {
+    audio ??= new AudioContext();
+    const o = audio.createOscillator(), g = audio.createGain();
+    o.frequency.value = 1200; g.gain.value = 0.1;
+    o.connect(g).connect(audio.destination); o.start(); o.stop(audio.currentTime + 0.08);
+  } catch {}
+  $("camera").classList.add("hit");
+  setTimeout(() => $("camera").classList.remove("hit"), 300);
+}
+
+async function startCamera() {
+  if (!("BarcodeDetector" in window)) {
+    $("camera").hidden = true;
+    status("This browser cannot read barcodes from the camera (Chrome on Android can). Type the codes below.");
+    return;
+  }
+  try {
+    detector = new BarcodeDetector({ formats: ["ean_13", "ean_8", "upc_a", "upc_e", "code_128"] });
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
+    $("video").srcObject = stream;
+    await $("video").play();
+    $("camera").hidden = false;
+    status("Hold one barcode at a time in front of the camera.");
+    requestAnimationFrame(detectLoop);
+  } catch (e) {
+    $("camera").hidden = true;
+    status(`Camera unavailable (${e.message}). Type the codes below.`);
+  }
+}
+
+function stopCamera() {
+  stream?.getTracks().forEach((t) => t.stop());
+  stream = null;
+}
+
+async function detectLoop() {
+  if (!stream) return;
+  const video = $("video");
+  if (Date.now() >= pausedUntil && video.readyState >= 2) {
+    try {
+      const [hit] = await detector.detect(video);
+      if (hit) {
+        pausedUntil = Date.now() + 1500; // one scan per package
+        feedback();
+        await count(hit.rawValue, 1);
+      }
+    } catch {}
+  }
+  setTimeout(() => requestAnimationFrame(detectLoop), 150);
+}
+
+async function begin(s) {
+  session = s;
+  localStorage.setItem("scanSession", s.id);
+  show("scan");
+  render();
+  await startCamera();
+}
+
+$("startBtn").onclick = async () => {
+  try { await begin(await api("sessions", { location_id: Number($("location").value) })); }
+  catch (e) { alert(e.message); }
+};
+
+$("manual").onsubmit = (ev) => {
+  ev.preventDefault();
+  const code = $("code").value.trim();
+  if (code) count(code, 1);
+  $("code").value = "";
+};
+
+$("doneBtn").onclick = async () => {
+  if (!confirm(`Finish scanning ${session.location_name}?`)) return;
+  try {
+    session = await api(`sessions/${session.id}/close`, {});
+    stopCamera();
+    localStorage.removeItem("scanSession");
+    $("doneLoc").textContent = session.location_name;
+    show("done");
+  } catch (e) { status(`Error: ${e.message}`); }
+};
+
+$("againBtn").onclick = () => show("start");
+
+(async () => {
+  try {
+    const locations = await api("locations");
+    $("location").replaceChildren(...locations.map((l) => new Option(l.name, l.id)));
+    const resume = localStorage.getItem("scanSession");
+    if (resume) {
+      try {
+        const s = await api(`sessions/${resume}`);
+        if (!s.closed_at) return begin(s);
+      } catch {}
+      localStorage.removeItem("scanSession");
+    }
+    show("start");
+  } catch (e) { $("start").textContent = `Cannot reach the server: ${e.message}`; show("start"); }
+})();
+</script>
+</body>
+</html>

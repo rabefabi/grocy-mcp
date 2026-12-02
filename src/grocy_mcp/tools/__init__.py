@@ -17,6 +17,7 @@ from . import (
     products,
     receipts,
     recipes,
+    scan,
     shopping,
 )
 
@@ -31,3 +32,4 @@ def register_all(mcp: FastMCP, client: GrocyClient) -> None:
     recipes.register(mcp, client)
     meal_plans.register(mcp, client)
     receipts.register(mcp, client)
+    scan.register(mcp, client)
