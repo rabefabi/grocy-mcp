@@ -44,7 +44,6 @@ if TYPE_CHECKING:
 log = logging.getLogger("grocy_mcp")
 
 _lock = threading.Lock()
-_off_cache: dict[str, dict[str, Any]] = {}
 
 
 def _path() -> Path:
@@ -283,14 +282,12 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
     async def scan_off(request: Request) -> JSONResponse:
         """Name, brand and package size from Open Food Facts, for unknown barcodes."""
         barcode = clean_barcode(request.path_params["barcode"])
-        if barcode not in _off_cache:
-            found = await run_in_threadpool(lookup_barcode, barcode)
-            if found.get("status") not in ("found", "not_found", "invalid_barcode"):
-                return JSONResponse({"status": "unavailable"})  # not cached: retry later
-            _off_cache[barcode] = {
-                k: found.get(k) for k in ("status", "product_name", "brands", "quantity")
-            }
-        return JSONResponse(_off_cache[barcode])
+        found = await run_in_threadpool(lookup_barcode, barcode)  # cached there
+        if found.get("status") not in ("found", "not_found", "invalid_barcode"):
+            return JSONResponse({"status": "unavailable"})
+        return JSONResponse(
+            {k: found.get(k) for k in ("status", "product_name", "brands", "quantity")}
+        )
 
     @mcp.custom_route("/scan/api/sessions", methods=["POST"])
     async def scan_start(request: Request) -> JSONResponse:

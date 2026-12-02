@@ -150,9 +150,10 @@ async function lookupUnknown() {
     off[l.barcode] = null;
     try {
       const o = await api(`off/${encodeURIComponent(l.barcode)}`);
-      if (o.status === "unavailable") { delete off[l.barcode]; continue; }
       off[l.barcode] = o;
-    } catch { delete off[l.barcode]; continue; }
+    } catch { off[l.barcode] = { status: "unavailable" }; }
+    // Ask again only after 5 minutes (the server caches as well).
+    if (off[l.barcode].status === "unavailable") setTimeout(() => delete off[l.barcode], 300000);
     render();
   }
 }
@@ -161,7 +162,9 @@ function hintText(l) {
   if (l.product_name || !l.barcode) return "";
   const o = off[l.barcode];
   const source = o === undefined || o === null ? "looking up…"
-    : o.status === "found" ? `Open Food Facts: ${offName(l.barcode)}` : "not in Open Food Facts: tap to name it";
+    : o.status === "found" ? `Open Food Facts: ${offName(l.barcode)}`
+    : o.status === "unavailable" ? "Open Food Facts unreachable: tap to name it"
+    : "not in Open Food Facts: tap to name it";
   return `Not in Grocy · ${source}`;
 }
 const qtyText = (l) => (l.amount != null ? `${fmt(l.amount)} ${l.unit_name || ""}`.trim()

@@ -3,6 +3,11 @@ Open Food Facts lookup tool for Grocy MCP server.
 
 Provides tool to search nutritional data from Open Food Facts database.
 Includes retry logic for transient errors and graceful fallback.
+
+Open Food Facts is a free community service, so requests stay few: barcode
+answers are cached in the process (shared by the tool and the scanner page),
+failures for a few minutes, requests carry a User-Agent naming this
+project, and a 429 (rate limit) is never retried.
 """
 
 from __future__ import annotations
@@ -11,6 +16,8 @@ import time
 from typing import TYPE_CHECKING, Any
 
 import httpx
+
+from .. import __version__
 
 from ..utils.annotations import READ_ONLY
 from ..utils.barcodes import invalid_gtin_reason
@@ -26,7 +33,12 @@ OFF_API_BASE = "https://world.openfoodfacts.org"
 MAX_RETRIES = 3
 INITIAL_BACKOFF = 0.5  # seconds
 BACKOFF_MULTIPLIER = 2.0
-RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
+RETRYABLE_STATUS_CODES = {500, 502, 503, 504}  # not 429: back off instead
+USER_AGENT = f"grocy-mcp/{__version__} (+https://github.com/rabefabi/grocy-mcp)"
+FAILURE_TTL = 300  # seconds a failed barcode lookup is not repeated
+
+# barcode -> (answer, expiry or None for answers that stay)
+_barcode_cache: dict[str, tuple[dict[str, Any], float | None]] = {}
 
 
 def _package_fields(product: dict[str, Any]) -> dict[str, Any]:
@@ -65,7 +77,7 @@ def _make_request_with_retry(
     
     for attempt in range(MAX_RETRIES):
         try:
-            with httpx.Client() as c:
+            with httpx.Client(headers={"User-Agent": USER_AGENT}) as c:
                 r = c.get(url, params=params, timeout=timeout)
                 r.raise_for_status()
                 return r, None
@@ -80,6 +92,8 @@ def _make_request_with_retry(
     error_msg = str(last_error)
     if isinstance(last_error, httpx.HTTPStatusError):
         status = last_error.response.status_code
+        if status == 429:
+            return None, "source_unavailable: Open Food Facts rate limit (HTTP 429)"
         if status in RETRYABLE_STATUS_CODES:
             return None, f"source_unavailable: Open Food Facts returned HTTP {status} after {MAX_RETRIES} retries"
     elif isinstance(last_error, httpx.TimeoutException):
@@ -91,7 +105,17 @@ def _make_request_with_retry(
 
 
 def lookup_barcode(barcode: str) -> dict[str, Any]:
-    """Look up a product by its barcode in Open Food Facts."""
+    """Look up a product by its barcode in Open Food Facts, cached (see module doc)."""
+    cached = _barcode_cache.get(barcode)
+    if cached and (cached[1] is None or cached[1] > time.monotonic()):
+        return cached[0]
+    answer = _lookup_barcode_uncached(barcode)
+    stays = answer.get("status") in ("found", "not_found", "invalid_barcode")
+    _barcode_cache[barcode] = (answer, None if stays else time.monotonic() + FAILURE_TTL)
+    return answer
+
+
+def _lookup_barcode_uncached(barcode: str) -> dict[str, Any]:
     reason = invalid_gtin_reason(barcode)
     if reason:
         return {"status": "invalid_barcode", "barcode": barcode, "message": reason}

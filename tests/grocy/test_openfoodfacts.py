@@ -83,3 +83,30 @@ async def test_wrong_check_digit_is_reported_without_lookup(lookup) -> None:
     assert result["status"] == "invalid_barcode"
     assert "check digit" in result["message"]
     assert calls == []
+
+
+def test_barcode_lookups_are_cached(monkeypatch):
+    """One request per barcode; a failure is not repeated for FAILURE_TTL."""
+    from grocy_mcp.tools import openfoodfacts as off
+
+    answers = {"111": {"status": "found"}, "222": {"status": "source_unavailable"}}
+    calls: list[str] = []
+
+    def fake(barcode: str):
+        calls.append(barcode)
+        return answers[barcode]
+
+    monkeypatch.setattr(off, "_lookup_barcode_uncached", fake)
+    monkeypatch.setattr(off, "_barcode_cache", {})
+    clock = [1000.0]
+    monkeypatch.setattr(off.time, "monotonic", lambda: clock[0])
+
+    for _ in range(3):
+        assert off.lookup_barcode("111")["status"] == "found"
+        assert off.lookup_barcode("222")["status"] == "source_unavailable"
+    assert calls == ["111", "222"]
+
+    clock[0] += off.FAILURE_TTL + 1
+    off.lookup_barcode("111")
+    off.lookup_barcode("222")
+    assert calls == ["111", "222", "222"]
