@@ -1,6 +1,6 @@
 # Grocy MCP Server
 
-An MCP server that exposes Grocy as tools for AI agents, shipped as a Home Assistant add-on and as a standalone container. This glossary fixes the words used for shopping and for versions and releases.
+An MCP server that exposes Grocy as tools for AI agents, shipped as a Home Assistant add-on and as a standalone container. This glossary fixes the words used for shopping, for stock and for versions and releases.
 
 ## Language
 
@@ -25,6 +25,20 @@ _Avoid_: Mapping, short name, Bon-Kürzel
 **Container unit**:
 The package a product is bought in (can, jar, bottle, pack), used as the stock unit of packaged goods, with one product-specific conversion to g or ml when its size is known.
 _Avoid_: Gebinde, package unit
+
+### Stock
+
+**Location**:
+A place where stock is kept, such as the fridge or the pantry: a Grocy location. Each stock entry is in exactly one location.
+_Avoid_: Shelf, Regal, storage
+
+**Inventory**:
+Counting what is in one **Location** and setting Grocy's stock there to the counted amounts. Stock of the same product in other locations stays.
+_Avoid_: Stocktake, audit, Bestandsabgleich
+
+**Scan session**:
+The barcodes scanned at one **Location** during an **Inventory**, each with the number of times it was scanned. It is open until the user finishes it and is deleted once it is booked.
+_Avoid_: Scan batch, queue
 
 ### Versioning
 

@@ -9,6 +9,7 @@ a change in `X` adds features or contains breaking changes, so read it first.
 
 ### Added
 
+- `set_stock_amount` sets the stock of products in one location to the counted amounts (an inventory). Only that location changes; amounts can be given in another unit and are converted to the stock unit. Nothing is booked unless every item resolves.
 - `get_meal_plan` returns the recipe name and product name next to their IDs.
 - `get_products` returns the location, product group, parent product and unit names next to their IDs.
 - `get_stock` filters by product and by product group, by name or ID, alone or combined with the location filter.

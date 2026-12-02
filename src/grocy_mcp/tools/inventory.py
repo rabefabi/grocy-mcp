@@ -11,6 +11,8 @@ import logging
 from datetime import date, timedelta
 from typing import TYPE_CHECKING, Any, Literal
 
+from pydantic import BaseModel, Field
+
 from ..utils.annotations import READ_ONLY, WRITE
 from ..utils.resolve import (
     int_or_none,
@@ -20,6 +22,7 @@ from ..utils.resolve import (
 )
 from ..utils.shape import names_by_id
 from ..utils.stores import resolve_or_create_store
+from ..utils.units import to_stock_unit
 
 if TYPE_CHECKING:
     from mcp.server.fastmcp import FastMCP
@@ -109,6 +112,68 @@ def _stock_rows(
         ):
             row["best_before_date"] = best_before
     return list(rows.values())
+
+
+class StockCount(BaseModel):
+    """One product as counted in a location."""
+
+    product_name: str = Field(
+        "", description="Product name; it must match exactly or nearly."
+    )
+    product_id: int | None = Field(
+        None, description="Product ID instead of (or together with) product_name."
+    )
+    amount: float = Field(
+        description="Counted amount in this location; 0 when none is left. "
+        "In the product's stock unit unless unit is given."
+    )
+    unit: str = Field(
+        "",
+        description="Quantity unit of amount, e.g. 'can' for 3 cans of a product "
+        "stocked in g. Empty means the product's stock unit.",
+    )
+
+
+def _plan_count(
+    client: GrocyClient, entries: list[dict[str, Any]], item: StockCount
+) -> dict[str, Any]:
+    """Resolve one counted item to {product, target, current} or {error, ...}."""
+    if item.amount < 0:
+        return {"error": "amount must not be negative"}
+    resolved = resolve_object(
+        client,
+        "products",
+        item.product_name,
+        item.product_id,
+        entity_label="product",
+        required=True,
+        strict=True,
+    )
+    if not resolved["ok"]:
+        return resolution_error(resolved)
+    product = client.get(f"/api/objects/products/{int(resolved['id'])}")
+    target = item.amount
+    if item.unit.strip():
+        unit = resolve_object(
+            client,
+            "quantity_units",
+            item.unit,
+            None,
+            entity_label="quantity unit",
+            reject_low_confidence=True,
+        )
+        if not unit["ok"]:
+            return resolution_error(unit)
+        converted = to_stock_unit(client, product, item.amount, int(unit["id"]))
+        if not converted["ok"]:
+            return {k: v for k, v in converted.items() if k != "ok"}
+        target = converted["stock_amount"]
+    current = sum(
+        float(e.get("amount") or 0)
+        for e in entries
+        if int(e["product_id"]) == int(product["id"])
+    )
+    return {"product": product, "target": target, "current": current}
 
 
 def register(mcp: FastMCP, client: GrocyClient) -> None:
@@ -478,3 +543,124 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         except Exception as e:
             log.error("Failed to transfer product %s: %s", product_id, e)
             return {"status": "error", "error": str(e)}
+
+    @mcp.tool(annotations=WRITE)
+    def set_stock_amount(
+        items: list[StockCount],
+        location_name: str = "",
+        location_id: int | None = None,
+    ) -> dict[str, Any]:
+        """
+        Set the stock of products in one location to the counted amounts.
+
+        Use this for an inventory: the user counts what is in a location and
+        Grocy's stock there is corrected to match. Only that location
+        changes; stock of the same product elsewhere stays. Books nothing
+        unless every item resolves to a product (and its unit converts);
+        then returns status "rejected" with the issue per item.
+
+        A higher count is booked as an inventory correction into the
+        location, with the product's default best-before date. A lower count
+        is booked as consumption from that location (Grocy books no
+        inventory correction for a single location). Both show up in
+        Grocy's stock journal and can be undone there.
+
+        Args:
+            items: The counted products. amount 0 removes the product's
+                   stock from the location.
+            location_name: Storage location name (e.g., "Fridge")
+            location_id: Storage location ID; if given with location_name,
+                         both must name the same location
+
+        Returns:
+            status: "booked", "rejected" (nothing booked; items with an
+            error) or "partial" (Grocy failed mid-way: error names the
+            failure, not_booked the item numbers left).
+            location {id, name}; items (item, product_id, product_name,
+            before, after, change, unit_name; amounts in the product's
+            stock unit).
+        """
+        resolved_location = resolve_object(
+            client,
+            "locations",
+            location_name,
+            location_id,
+            entity_label="location",
+            required=True,
+            reject_low_confidence=True,
+        )
+        if not resolved_location["ok"]:
+            return resolution_error(resolved_location)
+        loc_id = int(resolved_location["id"])
+        location = client.get(f"/api/objects/locations/{loc_id}")
+        if not items:
+            return {"error": "items must not be empty"}
+
+        entries = client.get(f"/api/stock/locations/{loc_id}/entries")
+        plans = [_plan_count(client, entries, item) for item in items]
+        issues = [
+            {"item": i, **p} for i, p in enumerate(plans, 1) if "product" not in p
+        ]
+        seen: dict[int, int] = {}
+        for i, p in enumerate(plans, 1):
+            if "product" in p:
+                pid = int(p["product"]["id"])
+                if pid in seen:
+                    issues.append(
+                        {"item": i, "error": f"Same product as item {seen[pid]}; "
+                         "count each product once (sum the amounts)"}
+                    )
+                seen[pid] = i
+        if issues:
+            return {
+                "status": "rejected",
+                "error": "Nothing booked: fix the items with an error first",
+                "items": issues,
+            }
+
+        unit_names = names_by_id(client.get("/api/objects/quantity_units"))
+        booked: list[dict[str, Any]] = []
+        for i, p in enumerate(plans, 1):
+            product = p["product"]
+            pid = int(product["id"])
+            change = round(p["target"] - p["current"], 6)
+            try:
+                if change > 0:
+                    client.post(
+                        f"/api/stock/products/{pid}/add",
+                        {
+                            "amount": change,
+                            "location_id": loc_id,
+                            "transaction_type": "inventory-correction",
+                        },
+                    )
+                elif change < 0:
+                    client.post(
+                        f"/api/stock/products/{pid}/consume",
+                        {"amount": -change, "location_id": loc_id},
+                    )
+            except Exception as e:
+                log.error("Failed to set stock of product %s: %s", pid, e)
+                return {
+                    "status": "partial",
+                    "error": f"Item {i} ({product.get('name')}): {e}",
+                    "location": {"id": loc_id, "name": location.get("name")},
+                    "items": booked,
+                    "not_booked": list(range(i, len(plans) + 1)),
+                }
+            booked.append(
+                {
+                    "item": i,
+                    "product_id": pid,
+                    "product_name": product.get("name"),
+                    "before": p["current"],
+                    "after": p["target"],
+                    "change": change,
+                    "unit_name": unit_names.get(product.get("qu_id_stock")),
+                }
+            )
+        return {
+            "status": "booked",
+            "location": {"id": loc_id, "name": location.get("name")},
+            "items": booked,
+        }
