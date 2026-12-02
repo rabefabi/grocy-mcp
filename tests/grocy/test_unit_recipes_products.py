@@ -61,6 +61,11 @@ class FakeGrocyClient:
             return self.locations
         if path == "/api/objects/quantity_units":
             return self.units
+        if path.startswith("/api/objects/quantity_units/"):
+            unit_id = int(path.rsplit("/", 1)[1])
+            return next(u for u in self.units if u["id"] == unit_id)
+        if path == "/api/objects/quantity_unit_conversions_resolved":
+            return []
         if path == "/api/objects/quantity_unit_conversions":
             return self.conversions
         if path == "/api/objects/recipes":
@@ -72,9 +77,9 @@ class FakeGrocyClient:
 
     def post(self, path: str, body: dict[str, Any]) -> Any:
         if path == "/api/objects/recipes_pos":
-            created = {"id": len(self.recipe_positions) + 1, **body}
-            self.recipe_positions.append(created)
-            return created
+            position_id = len(self.recipe_positions) + 1
+            self.recipe_positions.append({"id": position_id, **body})
+            return {"created_object_id": str(position_id)}
         if path == "/api/objects/products":
             product_id = max(self.products) + 1
             created = {"created_object_id": product_id, "id": product_id, **body}
@@ -184,7 +189,7 @@ async def test_add_recipe_ingredients_rejects_incompatible_unit(
 
     failed = result["results"][0]
     assert failed["status"] == "error"
-    assert "does not allow unit_id 2" in failed["error"]
+    assert "no unit conversion from 'Stück' to its stock unit 'g'" in failed["error"]
     assert failed["valid_units"] == [{"qu_id": 1, "name": "g"}]
     assert client.recipe_positions == []
 
@@ -249,7 +254,7 @@ async def test_update_product_sets_parent_product(
 
 
 @pytest.mark.asyncio
-async def test_create_product_warns_when_best_before_exceeds_365(
+async def test_create_product_accepts_long_best_before_without_warning(
     client: FakeGrocyClient, mcp: FastMCP
 ) -> None:
     result = await call_tool(
@@ -264,5 +269,5 @@ async def test_create_product_warns_when_best_before_exceeds_365(
     )
 
     assert result["status"] == "success"
-    assert "warnings" in result
-    assert "exceeds recommended maximum of 365 days" in result["warnings"][0]
+    assert "warnings" not in result
+    assert client.created_products[0]["default_best_before_days"] == 730

@@ -20,18 +20,16 @@ from ..utils.resolve import (
     resolution_error,
     resolve_by_name,
     resolve_name_and_id,
-    resolve_object,
 )
 from ..utils.shape import names_by_id, shape_response
+from ..utils.units import Factors, conversion_factors, convert, to_stock_unit
 
 _RECIPE_KEEP = {
     "id",
     "name",
-    "description",
     "base_servings",
     "desired_servings",
     "picture_file_name",
-    "type",  # machine-actionable: "normal" vs "mealplan" distinguishes user recipes from Grocy-internal synthetic entries
 }
 
 _INGREDIENT_KEEP = {
@@ -81,11 +79,26 @@ _UNIT_ALIASES = {
 }
 
 
-def _resolve_recipe(
-    client: GrocyClient, recipe_id: int | None, recipe_name: str
+def user_recipes(client: GrocyClient) -> list[dict[str, Any]]:
+    """Recipes of type "normal"; Grocy's internal meal plan recipes are left out."""
+    return client.get("/api/objects/recipes", params={"query[]": "type=normal"})
+
+
+def resolve_recipe(
+    client: GrocyClient,
+    recipe_id: int | None,
+    recipe_name: str,
+    *,
+    required: bool = True,
 ) -> dict[str, Any]:
-    return resolve_object(
-        client, "recipes", recipe_name, recipe_id, entity_label="recipe", required=True
+    return resolve_name_and_id(
+        recipe_name,
+        recipe_id,
+        lambda name: resolve_by_name(
+            user_recipes(client), name, entity_label="recipe"
+        ),
+        entity_label="recipe",
+        required=required,
     )
 
 
@@ -154,56 +167,68 @@ def _resolve_unit_name(client: GrocyClient, unit_name: str) -> dict[str, Any]:
     return resolve_by_name(units, normalized, entity_label="quantity unit")
 
 
-def _validate_unit_compatibility(
-    client: GrocyClient, product_id: int, qu_id: int
+def _ingredient_amount(
+    client: GrocyClient, product_id: int, amount: float, qu_id: int | None
 ) -> dict[str, Any]:
-    """Verify a recipe ingredient unit is configured for a product."""
-    try:
-        product = client.get(f"/api/objects/products/{product_id}")
-        conversions = client.get(
-            "/api/objects/quantity_unit_conversions",
-            params={"query[]": f"product_id={product_id}"},
-        )
-        units = client.get("/api/objects/quantity_units")
-    except Exception as exc:
-        return {
-            "ok": False,
-            "error": f"Could not validate product unit compatibility: {exc}",
-            "valid_units": [],
-        }
+    """Convert an ingredient amount in qu_id (default: stock unit) to the stock unit.
 
-    unit_lookup = {
-        int(unit.get("id", 0)): str(unit.get("name", ""))
-        for unit in units
-        if unit.get("id") is not None
-    }
+    Grocy stores recipe ingredient amounts in the product's stock unit; qu_id
+    is only the unit the ingredient is shown in.
+    """
+    product = client.get(f"/api/objects/products/{product_id}")
+    converted = to_stock_unit(
+        client, product, amount, int(qu_id or product["qu_id_stock"])
+    )
+    return {**converted, "product": product}
 
-    valid_unit_ids = {
-        int(product.get(key, 0))
-        for key in ("qu_id_stock", "qu_id_purchase", "qu_id_consume")
-        if product.get(key) is not None
-    }
-    for conversion in conversions:
-        for key in ("from_qu_id", "to_qu_id"):
-            if conversion.get(key) is not None:
-                valid_unit_ids.add(int(conversion[key]))
 
-    if qu_id in valid_unit_ids:
-        return {"ok": True, "valid_units": []}
-
-    valid_units = [
-        {"qu_id": unit_id, "name": unit_lookup.get(unit_id)}
-        for unit_id in sorted(valid_unit_ids)
-        if unit_id
-    ]
+def _ingredient_result(
+    client: GrocyClient, ingredient_id: int, converted: dict[str, Any]
+) -> dict[str, Any]:
+    product = converted["product"]
+    stock_unit = client.get(f"/api/objects/quantity_units/{converted['stock_qu_id']}")
     return {
-        "ok": False,
-        "error": (
-            f"Product '{product.get('name', product_id)}' does not allow "
-            f"unit_id {qu_id} for recipe ingredients"
-        ),
-        "valid_units": valid_units,
+        "status": "success",
+        "ingredient_id": ingredient_id,
+        "product_id": int(product["id"]),
+        "product_name": product.get("name"),
+        "stock_amount": converted["stock_amount"],
+        "stock_unit_name": stock_unit.get("name"),
     }
+
+
+def _show_in_ingredient_unit(
+    ingredient: dict[str, Any],
+    position: dict[str, Any],
+    product: dict[str, Any],
+    factors: Factors,
+) -> None:
+    """Turn the stored stock amount into the amount in the ingredient's unit.
+
+    Adds stock_amount and stock_qu_id when the units differ. Without a
+    conversion the amount stays in the stock unit and qu_id becomes the stock
+    unit. With "only check a single unit in stock", Grocy keeps the amount as
+    entered, so it stays as is.
+    """
+    stock_qu_id = product.get("qu_id_stock")
+    qu_id = ingredient.get("qu_id")
+    if (
+        stock_qu_id is None
+        or qu_id is None
+        or int(qu_id) == int(stock_qu_id)
+        or position.get("only_check_single_unit_in_stock")
+    ):
+        return
+    stock_amount = float(ingredient.get("amount") or 0)
+    amount = convert(
+        factors, int(product["id"]), stock_amount, int(stock_qu_id), int(qu_id)
+    )
+    if amount is None:
+        ingredient["qu_id"] = stock_qu_id
+        return
+    ingredient["amount"] = round(amount, 4)
+    ingredient["stock_amount"] = stock_amount
+    ingredient["stock_qu_id"] = stock_qu_id
 
 
 def _add_single_ingredient(
@@ -216,6 +241,7 @@ def _add_single_ingredient(
     unit_name: str = "",
     ingredient_group: str = "",
     note: str = "",
+    optional: bool = False,
 ) -> dict[str, Any]:
     if amount <= 0:
         return {"status": "error", "error": "amount must be greater than 0"}
@@ -228,52 +254,38 @@ def _add_single_ingredient(
 
     resolved_product = _resolve_product(client, product_id, product_name)
     if not resolved_product["ok"]:
-        return {
-            "status": "error",
-            "error": resolved_product["error"],
-            "matches": resolved_product.get("matches", []),
-            "suggestion": resolved_product.get("suggestion"),
-        }
+        return {"status": "error", **resolution_error(resolved_product)}
 
     resolved_unit = _resolve_unit_id(client, qu_id, unit_name)
     if not resolved_unit["ok"]:
-        return {
-            "status": "error",
-            "error": resolved_unit["error"],
-            "matches": resolved_unit.get("matches", []),
-            "suggestion": resolved_unit.get("suggestion"),
-        }
+        return {"status": "error", **resolution_error(resolved_unit)}
 
-    if resolved_unit["id"] is not None:
-        compatibility = _validate_unit_compatibility(
-            client, int(resolved_product["id"]), int(resolved_unit["id"])
-        )
-        if not compatibility["ok"]:
-            return {
-                "status": "error",
-                "error": compatibility["error"],
-                "valid_units": compatibility.get("valid_units", []),
-                "product_id": int(resolved_product["id"]),
-            }
+    converted = _ingredient_amount(
+        client, int(resolved_product["id"]), amount, resolved_unit["id"]
+    )
+    if not converted["ok"]:
+        converted.pop("product")
+        return {"status": "error", **converted}
 
     payload: dict[str, Any] = {
         "recipe_id": recipe_id,
         "product_id": int(resolved_product["id"]),
-        "amount": amount,
+        "amount": converted["stock_amount"],
+        "qu_id": int(resolved_unit["id"] or converted["stock_qu_id"]),
     }
-    if resolved_unit["id"] is not None:
-        payload["qu_id"] = int(resolved_unit["id"])
     if ingredient_group:
         payload["ingredient_group"] = ingredient_group
     if note:
         payload["note"] = note
+    if optional:
+        payload["not_check_stock_fulfillment"] = 1
 
     try:
         created = client.post("/api/objects/recipes_pos", payload)
-        return {"status": "success", "ingredient": created}
     except Exception as exc:
         log.error("Failed to add recipe ingredient: %s", exc)
         return {"status": "error", "error": str(exc)}
+    return _ingredient_result(client, int(created["created_object_id"]), converted)
 
 
 def _add_ingredients(
@@ -313,6 +325,7 @@ def _add_ingredients(
                 ingredient.get("ingredient_group") or ingredient.get("group") or ""
             ),
             note=str(ingredient.get("note", "")),
+            optional=bool(ingredient.get("optional", False)),
         )
         results.append({"ingredient": ingredient, **result})
         if result.get("status") == "success":
@@ -367,35 +380,45 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
                      first; details for every recipe make a large response.
 
         Returns:
-            List of recipes with id, name, description (the instructions,
-            HTML), base_servings, desired_servings, picture_file_name and type
-            ("normal" for user recipes; other types are Grocy-internal). With
-            details, each recipe also carries ingredients: id, product_id,
-            product_name, amount, qu_id, unit_name, note, ingredient_group and
-            variable_amount.
+            List of recipes with id, name, base_servings, desired_servings
+            and picture_file_name. With details, each recipe also carries
+            description (the instructions, HTML) and ingredients: id,
+            product_id, product_name, amount and qu_id/unit_name (the
+            ingredient's unit), note, ingredient_group, variable_amount and
+            optional (true: not checked against stock). When the
+            ingredient's unit is not the product's stock unit, also
+            stock_amount and stock_unit_name, the amount Grocy deducts.
         """
-        recipes = client.get("/api/objects/recipes")
+        recipes = user_recipes(client)
         if query:
             query_lower = query.lower()
             recipes = [
                 r for r in recipes if query_lower in str(r.get("name", "")).lower()
             ]
-        shaped = shape_response(recipes, _RECIPE_KEEP)
-        if not details or not shaped:
+        if not details:
+            return shape_response(recipes, _RECIPE_KEEP)
+        shaped = shape_response(recipes, _RECIPE_KEEP | {"description"})
+        if not shaped:
             return shaped
 
         by_recipe: dict[Any, list[dict[str, Any]]] = {r["id"]: [] for r in shaped}
-        product_names = names_by_id(client.get("/api/objects/products"))
+        products = {p["id"]: p for p in client.get("/api/objects/products")}
         unit_names = names_by_id(client.get("/api/objects/quantity_units"))
+        factors = conversion_factors(client)
         for position in client.get("/api/objects/recipes_pos"):
             ingredients = by_recipe.get(position.get("recipe_id"))
             if ingredients is None:
                 continue
             ingredient = shape_response(position, _INGREDIENT_KEEP)
-            ingredient["product_name"] = product_names.get(
-                ingredient.get("product_id")
-            )
+            product = products.get(ingredient.get("product_id"), {})
+            ingredient["product_name"] = product.get("name")
+            ingredient["optional"] = bool(position.get("not_check_stock_fulfillment"))
+            _show_in_ingredient_unit(ingredient, position, product, factors)
             ingredient["unit_name"] = unit_names.get(ingredient.get("qu_id"))
+            if "stock_qu_id" in ingredient:
+                ingredient["stock_unit_name"] = unit_names.get(
+                    ingredient.pop("stock_qu_id")
+                )
             ingredients.append(ingredient)
         for recipe in shaped:
             recipe["ingredients"] = by_recipe[recipe["id"]]
@@ -410,8 +433,9 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         """
         Check which recipes can be cooked with the current stock.
 
-        Without a recipe: the recipes whose ingredients are all in stock, or
-        all recipes with include_unfulfillable. With a recipe (by name or
+        Without a recipe: the recipes whose ingredients are all in stock
+        (recipes without ingredients do not count), or all recipes with
+        include_unfulfillable. With a recipe (by name or
         ID): a one-element list for that recipe, also when it cannot be
         cooked, so you see what is missing.
 
@@ -423,28 +447,68 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
                                    ignored when a recipe is given
 
         Returns:
-            List of entries with recipe_id, recipe_name, need_fulfilled,
+            List of entries with recipe_id, recipe_name, ingredient_count
+            (including those of nested recipes), need_fulfilled,
             need_fulfilled_with_shopping_list, missing_products_count, costs,
-            costs_per_serving, calories, due_score and
-            product_names_comma_separated.
+            costs_per_serving, calories, due_score,
+            product_names_comma_separated (all ingredients, missing or not)
+            and missing: the ingredients not in stock in the needed amount,
+            each with product_id, product_name, missing_amount and unit_name
+            (the product's stock unit). Optional ingredients are never
+            missing. A recipe with ingredient_count 0 is a placeholder: Grocy
+            reports it as fulfilled, but there is nothing to cook.
         """
-        resolved = resolve_object(
-            client, "recipes", recipe_name, recipe_id, entity_label="recipe"
-        )
+        resolved = resolve_recipe(client, recipe_id, recipe_name, required=False)
         if not resolved["ok"]:
             return {"status": "error", **resolution_error(resolved)}
 
+        recipe_names = names_by_id(user_recipes(client))
         if resolved["id"] is not None:
             entries = [client.get(f"/api/recipes/{int(resolved['id'])}/fulfillment")]
         else:
-            entries = client.get("/api/recipes/fulfillment")
-            if not include_unfulfillable:
-                entries = [e for e in entries if e.get("need_fulfilled") == 1]
+            entries = [
+                e
+                for e in client.get("/api/recipes/fulfillment")
+                if e.get("recipe_id") in recipe_names
+            ]
+
+        counts: dict[Any, int] = {}
+        missing: dict[Any, list[dict[str, Any]]] = {}
+        stock_units: dict[Any, Any] = {}
+        unit_names: dict[Any, str | None] = {}
+        for position in client.get("/api/objects/recipes_pos_resolved"):
+            recipe = position.get("recipe_id")
+            counts[recipe] = counts.get(recipe, 0) + 1
+            if not position.get("missing_amount"):
+                continue
+            if not stock_units:
+                stock_units = {
+                    p["id"]: p.get("qu_id_stock")
+                    for p in client.get("/api/objects/products")
+                }
+                unit_names = names_by_id(client.get("/api/objects/quantity_units"))
+            missing.setdefault(recipe, []).append(
+                {
+                    "product_id": position.get("product_id"),
+                    "product_name": position.get("product_name"),
+                    "missing_amount": position.get("missing_amount"),
+                    "unit_name": unit_names.get(
+                        stock_units.get(position.get("product_id"))
+                    ),
+                }
+            )
 
         shaped = shape_response(entries, _FULFILLMENT_KEEP)
-        recipe_names = names_by_id(client.get("/api/objects/recipes"))
         for entry in shaped:
             entry["recipe_name"] = recipe_names.get(entry.get("recipe_id"))
+            entry["ingredient_count"] = counts.get(entry.get("recipe_id"), 0)
+            entry["missing"] = missing.get(entry.get("recipe_id"), [])
+        if resolved["id"] is None and not include_unfulfillable:
+            shaped = [
+                e
+                for e in shaped
+                if e.get("need_fulfilled") == 1 and e["ingredient_count"] > 0
+            ]
         return shaped
 
     @mcp.tool(annotations=WRITE)
@@ -452,7 +516,7 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         recipe_id: int | None = None, recipe_name: str = "", servings: float = 1.0
     ) -> dict[str, Any]:
         """Mark a recipe as cooked and deduct scaled ingredient amounts from stock."""
-        resolved = _resolve_recipe(client, recipe_id, recipe_name)
+        resolved = resolve_recipe(client, recipe_id, recipe_name)
         if not resolved["ok"]:
             return {
                 "status": "error",
@@ -487,11 +551,14 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             servings: Number of servings the amounts are for
             picture_file_name: File name of an already uploaded picture
             ingredients: Ingredient objects with amount, product_name or
-                product_id, and optionally unit_name or qu_id,
-                ingredient_group and note. A product name must match an
-                existing product exactly or nearly; otherwise that
-                ingredient is not added and its result lists the candidate
-                matches.
+                product_id, and optionally unit_name or qu_id (default: the
+                product's stock unit), ingredient_group, note and optional
+                (true: not checked against stock, e.g. a garnish). A
+                product name must match an existing product exactly or
+                nearly; otherwise that ingredient is not added and its
+                result lists the candidate matches. The amount is
+                converted to the product's stock unit; a unit without a
+                conversion to it is an error listing valid_units.
 
         Returns:
             status ("success", or "partial_success" when an ingredient
@@ -532,7 +599,7 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         servings: int | None = None,
     ) -> dict[str, Any]:
         """Update existing recipe metadata without changing ingredients."""
-        resolved = _resolve_recipe(client, recipe_id, recipe_name)
+        resolved = resolve_recipe(client, recipe_id, recipe_name)
         if not resolved["ok"]:
             return {
                 "status": "error",
@@ -593,10 +660,131 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         Add ingredients to an existing recipe; pass a list, also for one item.
 
         Each ingredient takes the fields create_recipe describes. Returns
-        status, recipe_id, total, succeeded, failed and one result per
-        ingredient.
+        status, recipe_id, total, succeeded, failed and results, one per
+        ingredient: the input as ingredient, status, and on success
+        ingredient_id, product_id, product_name, stock_amount and
+        stock_unit_name (the amount converted to the product's stock unit).
         """
         return _add_ingredients(client, recipe_id, ingredients)
+
+    @mcp.tool(annotations=DESTRUCTIVE)
+    def update_recipe_ingredient(
+        ingredient_id: int,
+        amount: float | None = None,
+        unit_name: str = "",
+        qu_id: int | None = None,
+        note: str | None = None,
+        ingredient_group: str | None = None,
+        optional: bool | None = None,
+    ) -> dict[str, Any]:
+        """
+        Change one ingredient of a recipe; fields left out stay as they are.
+
+        Args:
+            ingredient_id: The ingredient's id from get_recipes(details=True)
+            amount: New amount, in the given unit or else the ingredient's
+                    current unit; converted to the product's stock unit
+            unit_name: New unit by name (or qu_id). Without amount, the
+                       quantity stays and is shown in the new unit
+            qu_id: New unit by ID
+            note: New note; "" clears it
+            ingredient_group: New group; "" clears it
+            optional: true: not checked against stock
+
+        Returns:
+            status, ingredient_id, product_id, product_name, stock_amount,
+            stock_unit_name and updated_fields; an error with valid_units
+            when the unit has no conversion to the stock unit.
+        """
+        try:
+            position = client.get(f"/api/objects/recipes_pos/{ingredient_id}")
+        except Exception as exc:
+            return {"status": "error", "error": f"Ingredient {ingredient_id}: {exc}"}
+
+        payload: dict[str, Any] = {}
+        resolved_unit = {"id": None}
+        if unit_name or qu_id is not None:
+            resolved_unit = _resolve_unit_id(client, qu_id, unit_name)
+            if not resolved_unit["ok"]:
+                return {"status": "error", **resolution_error(resolved_unit)}
+            payload["qu_id"] = int(resolved_unit["id"])
+        if amount is not None and amount <= 0:
+            return {"status": "error", "error": "amount must be greater than 0"}
+
+        product_id = int(position["product_id"])
+        if amount is None and not payload:
+            product = client.get(f"/api/objects/products/{product_id}")
+            converted = {
+                "product": product,
+                "stock_amount": float(position.get("amount") or 0),
+                "stock_qu_id": int(product["qu_id_stock"]),
+            }
+        else:
+            # Converting the new amount (or 1 of a new unit) checks the unit.
+            converted = _ingredient_amount(
+                client,
+                product_id,
+                amount if amount is not None else 1,
+                resolved_unit["id"] or position.get("qu_id"),
+            )
+            if not converted["ok"]:
+                converted.pop("product")
+                return {"status": "error", **converted}
+            if amount is None:
+                converted["stock_amount"] = float(position.get("amount") or 0)
+            else:
+                payload["amount"] = converted["stock_amount"]
+        if note is not None:
+            payload["note"] = note
+        if ingredient_group is not None:
+            payload["ingredient_group"] = ingredient_group
+        if optional is not None:
+            payload["not_check_stock_fulfillment"] = int(optional)
+        if not payload:
+            return {
+                "status": "error",
+                "error": "No fields to update",
+                "suggestion": (
+                    "Provide amount, unit_name, note, ingredient_group or optional"
+                ),
+            }
+
+        try:
+            client.put(f"/api/objects/recipes_pos/{ingredient_id}", payload)
+        except Exception as exc:
+            log.error("Failed to update recipe ingredient %s: %s", ingredient_id, exc)
+            return {"status": "error", "error": str(exc)}
+        return {
+            **_ingredient_result(client, ingredient_id, converted),
+            "updated_fields": sorted(
+                "optional" if f == "not_check_stock_fulfillment" else f
+                for f in payload
+            ),
+        }
+
+    @mcp.tool(annotations=DESTRUCTIVE)
+    def remove_recipe_ingredient(ingredient_id: int) -> dict[str, Any]:
+        """
+        Remove one ingredient from its recipe.
+
+        Args:
+            ingredient_id: The ingredient's id from get_recipes(details=True)
+
+        Returns:
+            status, and the removed ingredient's ingredient_id, recipe_id
+            and product_id.
+        """
+        try:
+            position = client.get(f"/api/objects/recipes_pos/{ingredient_id}")
+            client.delete(f"/api/objects/recipes_pos/{ingredient_id}")
+        except Exception as exc:
+            return {"status": "error", "error": f"Ingredient {ingredient_id}: {exc}"}
+        return {
+            "status": "success",
+            "ingredient_id": ingredient_id,
+            "recipe_id": position.get("recipe_id"),
+            "product_id": position.get("product_id"),
+        }
 
     @mcp.tool(annotations=DESTRUCTIVE)
     def upload_recipe_image(
@@ -617,9 +805,10 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             )
             compressed = _compress_to_jpeg(raw)
             filename = f"recipe_{recipe_id}.jpg"
+            encoded = base64.b64encode(filename.encode()).decode()
 
             client.put_bytes(
-                f"/api/files/recipepictures/{filename}",
+                f"/api/files/recipepictures/{encoded}",
                 compressed,
                 content_type="application/octet-stream",
             )
@@ -638,5 +827,7 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             return {
                 "status": "error",
                 "error": str(exc),
-                "suggestion": "Verify recipe ID and image payload",
+                "suggestion": (
+                    "Check the recipe ID; for image_url, check the URL serves an image"
+                ),
             }

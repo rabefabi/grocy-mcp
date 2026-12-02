@@ -30,9 +30,11 @@ Load the **grocy-household-profile** skill for: quantity units (to match ingredi
 
 ### Recipe Creation
 
-- `create_recipe(name=..., description=..., servings=..., ingredients=[...])` — create a new recipe with its ingredients in one call. Each ingredient is an object with `amount`, `product_name` or `product_id`, and optionally `unit_name` or `qu_id`, `ingredient_group` and `note`. Returns `recipe_id`, `status` (`"partial_success"` if an ingredient failed), `succeeded`, `failed` and one entry per ingredient in `results`. The recipe is created even when ingredients fail.
+- `create_recipe(name=..., description=..., servings=..., ingredients=[...])` — create a new recipe with its ingredients in one call. Each ingredient is an object with `amount`, `product_name` or `product_id`, and optionally `unit_name` or `qu_id` (default: the product's stock unit), `ingredient_group`, `note` and `optional` (`true` for garnishes and extras that must not count as missing). Returns `recipe_id`, `status` (`"partial_success"` if an ingredient failed), `succeeded`, `failed` and one entry per ingredient in `results`: your input as `ingredient`, plus `ingredient_id` and `stock_amount`/`stock_unit_name` on success. The recipe is created even when ingredients fail.
 - `update_recipe(recipe_id=..., recipe_name=..., name=..., description=..., servings=...)` — update recipe metadata without changing ingredients or recipe ID.
 - `add_recipe_ingredients(recipe_id=..., ingredients=[...])` — add ingredients to an existing recipe later, or retry the ones that failed. Takes a list, also for a single ingredient, with the same fields as `create_recipe`.
+- `update_recipe_ingredient(ingredient_id=..., amount=..., unit_name=..., note=..., ingredient_group=..., optional=...)` — change one ingredient; fields left out stay. Get the `ingredient_id` from `get_recipes(query=..., details=True)`.
+- `remove_recipe_ingredient(ingredient_id=...)` — remove one ingredient from its recipe.
 - `upload_recipe_image(recipe_id=..., image_url=..., image_data=...)` — add a picture to a recipe. Accepts URL or base64 data.
 
 ### Product Lookups
@@ -187,6 +189,8 @@ Find the matching unit. Common mappings:
 - "ml", "milliliters" → milliliter unit
 - "piece", "pieces", "pcs" → piece unit
 - "can", "cans" → may need to create or use generic
+
+Grocy stores ingredient amounts in the product's stock unit; the tools convert the amount you pass. A unit with no conversion to the stock unit fails with `valid_units`: use one of them, or create the conversion first with `create_quantity_unit_conversion` (→ grocy-product-management). Check `stock_amount` and `stock_unit_name` in the result: "250 g" of beans stocked in cans of 240 g reads `stock_amount: 1.04`, `stock_unit_name: "can"`.
 
 ### Handling Unknown Products
 

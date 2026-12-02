@@ -80,6 +80,19 @@ Recipe ingredients reference products and specify amounts. The `qu_id` in ingred
 - The product's stock unit (for direct consumption tracking)
 - A unit with a defined conversion (for flexible recipes)
 
+**Amendment 2026-12-02 (dogfooding A1/A2):** Grocy stores `recipes_pos.amount` in the
+product's stock unit; `qu_id` is only the unit the ingredient is shown in (verified on 4.7.1:
+`recipes_pos_resolved` compares `recipe_amount` with `stock_amount` unconverted). The recipe
+tools therefore take and return amounts in the ingredient's unit and convert through
+`quantity_unit_conversions_resolved` (`utils/units.py`). Writing in a unit without a
+conversion to the stock unit is an error, never a silent 1:1. Exception: with
+`only_check_single_unit_in_stock`, Grocy keeps the amount as entered, so reads leave it as is.
+
+Grocy creates a product-specific 1:1 conversion (and its inverse) for every purchase or
+consume unit that differs from the stock unit. It is a placeholder, not a real factor:
+`utils/units.py` treats it, and every resolved chain whose `path` runs through it, as no
+conversion. Errors name the placeholder; `create_quantity_unit_conversion` replaces its factor.
+
 ## Consequences
 
 ### Positive

@@ -27,8 +27,8 @@ Grocy calculates recipe fulfillment server-side. The `get_recipes_fulfillment()`
 
 ### Recipe Queries
 
-- `get_recipes(query=..., details=...)` — search recipes by name. Returns id, name, description (the instructions), servings and type. With `details=True` each recipe also carries its `ingredients` (product, amount, unit, note, group), with names next to the IDs.
-- `get_recipes_fulfillment(recipe_name=..., recipe_id=..., include_unfulfillable=...)` — fulfillment status, always as a list of entries with `recipe_id`, `recipe_name`, `need_fulfilled`, `need_fulfilled_with_shopping_list`, `missing_products_count` and `product_names_comma_separated`. Without a recipe it lists the recipes you can cook now; `include_unfulfillable=True` lists all recipes. With a recipe (by name or ID) it returns a one-element list for that recipe, also when it cannot be cooked.
+- `get_recipes(query=..., details=...)` — search or list recipes by name. Returns id, name, servings and picture file name. With `details=True` each recipe also carries its `description` (the instructions, HTML) and `ingredients` (product, amount, unit, note, group, `optional`), with names next to the IDs. The amount is in the ingredient's unit; when that differs from the product's stock unit, `stock_amount` and `stock_unit_name` give the amount cooking deducts from stock.
+- `get_recipes_fulfillment(recipe_name=..., recipe_id=..., include_unfulfillable=...)` — fulfillment status, always as a list of entries with `recipe_id`, `recipe_name`, `ingredient_count`, `need_fulfilled`, `need_fulfilled_with_shopping_list`, `missing_products_count`, `product_names_comma_separated` (all ingredients, not only the missing ones) and `missing` (each ingredient not in stock in the needed amount, with `product_name`, `missing_amount` and `unit_name`, the product's stock unit; optional ingredients never appear). Without a recipe it lists the recipes you can cook now (recipes without ingredients don't count); `include_unfulfillable=True` lists all recipes. A recipe with `ingredient_count` 0 is only a name so far: don't offer it as cookable, even though Grocy reports it as fulfilled. With a recipe (by name or ID) it returns a one-element list for that recipe, also when it cannot be cooked.
 
 ## Workflow: "What Can I Cook Tonight?"
 
@@ -89,15 +89,19 @@ Response structure:
   {
     "recipe_id": 12,
     "recipe_name": "Pasta Carbonara",
+    "ingredient_count": 4,
     "need_fulfilled": 0,
     "need_fulfilled_with_shopping_list": 0,
     "missing_products_count": 1,
-    "product_names_comma_separated": "Spaghetti,Eggs,Parmesan,Guanciale"
+    "product_names_comma_separated": "Spaghetti,Eggs,Parmesan,Guanciale",
+    "missing": [
+      {"product_id": 31, "product_name": "Guanciale", "missing_amount": 150, "unit_name": "g"}
+    ]
   }
 ]
 ```
 
-To see which ingredient is missing, compare `get_recipes(query="Pasta Carbonara", details=True)` with `get_stock(product_name=...)`.
+`missing` names what to buy and how much, in the product's stock unit.
 
 ## No Keyword System
 
@@ -106,7 +110,7 @@ Grocy doesn't have a keyword/tag system. To filter by dietary preferences:
 1. Get recipes from `get_recipes()` or `get_recipes_fulfillment()`
 2. Apply client-side filtering based on:
    - Recipe name (e.g., "vegetarian" in title)
-   - Recipe description
+   - Recipe description (`get_recipes(query=..., details=True)`)
    - Ingredient lists (check for allergens or disliked items)
 
 ## Response Patterns

@@ -18,20 +18,27 @@ a change in `X` adds features or contains breaking changes, so read it first.
 - `get_recipes(details=True)` returns each recipe with its ingredients, with product and unit names next to their IDs.
 - `get_master_data` lists locations, quantity units and product groups in one call.
 - `get_stock(status="expiring")` and `get_stock(status="expired")` list the stock due soon (within Grocy's due-soon days), or past its best-before or expiration date, in the same rows as every other `get_stock` call. Only the stock entries with that status count, so a fresh pack of the same product in another location is not listed.
+- `get_recipes_fulfillment` returns `ingredient_count` per recipe, counting the ingredients of nested recipes too.
 - `create_quantity_unit_conversion` takes units and the product by name (`from_unit_name`, `to_unit_name`, `product_name`) as well as by ID.
 - `create_product` takes a parent product (name or ID), `description` and `min_stock_amount`. `update_product` takes `min_stock_amount`, `move_on_open`, a default consume location (name or ID), `default_best_before_days_after_open` and the parent product by name (`parent_product_name`).
+- `update_recipe_ingredient` changes one ingredient (amount, unit, note, group, optional) and `remove_recipe_ingredient` removes one; both take the ingredient `id` from `get_recipes(details=True)`.
+- Recipe ingredients can be optional (`optional: true` in `create_recipe`, `add_recipe_ingredients` and `update_recipe_ingredient`): Grocy does not check them against stock. `get_recipes(details=True)` returns `optional` per ingredient.
+- `get_recipes_fulfillment` returns `missing` per recipe: each ingredient not in stock in the needed amount, with product, missing amount and the product's stock unit.
 - `create_product` takes `purchase_to_stock_factor` (stock units in one purchase unit) and sets the conversion Grocy creates when the purchase unit differs from the stock unit. Without it, Grocy counts 1 purchase unit as 1 stock unit; the result now says so in `warnings`, also for a differing consume unit.
 
 ### Changed
 
 - **Breaking:** the standalone Docker setup puts Caddy in front of the MCP server, with TLS, a bearer token and a restriction to private networks. Set `MCP_BEARER_TOKEN` in `.env` before updating, and point clients at `https://<host>:8443/mcp` with the token; port 8001 is no longer published.
 - **Breaking:** the add-on no longer publishes the MCP port (8001) on the Home Assistant host by default, because the endpoint has no authentication. The update may remove an existing port mapping, so a connected client loses its connection: re-enable the port in the add-on's network settings, or set up the nginx proxy with a token (see the add-on documentation).
+- **Breaking:** `get_recipes` returns a recipe's `description` (the instructions) only with `details=True`, which keeps the list short. It no longer returns `type`, since it lists only user recipes.
 - Tools that take a name and an ID for the same product, location, unit or recipe return an error with the candidate matches when both are passed and the name does not resolve uniquely to that ID. Before, the ID won silently.
 - `get_stock` returns one flat row per product and location, with product, location and unit names. Stock entries in the same location are summed and report the earliest best-before date, which makes the response much smaller. Purchase dates, notes, the best-before date of each single entry, the minimum stock amount and amounts summed over sub-products are no longer returned.
 - `create_recipe` and `add_recipe_ingredients` only accept an ingredient's product name when it matches a product exactly or nearly. A partial match such as "chicken" for "Chicken stock" returns the candidate matches instead of adding the ingredient.
 - `get_stock` returns `{total, items}` instead of a bare list, sorted by product name, and pages with `limit` and `offset`. `total` counts the matching rows before paging.
 - `create_product` and `update_product` no longer warn about a default best-before period over 365 days.
 - When Grocy rejects a request, tools return Grocy's own error message (for example "QU conversion already exists") instead of only the HTTP status.
+- **Breaking:** each result of `add_recipe_ingredients` and `create_recipe` keeps the input in `ingredient` and adds `ingredient_id`, `product_id`, `product_name`, `stock_amount` and `stock_unit_name`. Before, Grocy's create response replaced the input in `ingredient`.
+- **Breaking:** `create_recipe` and `add_recipe_ingredients` reject an ingredient unit without a conversion to the product's stock unit, listing `valid_units`. Grocy's automatic 1:1 conversion for a differing purchase or consume unit, and any chain of conversions through it, counts as no conversion; the error says so. Before, any purchase or consume unit of the product was accepted.
 - **Breaking:** `get_products` returns `{total, items}` instead of a bare list, sorted by product name, and pages with `limit` and `offset`. `total` counts the matching products before paging.
 - `create_quantity_unit_conversion` replaces the factor of an existing conversion between the same units (result `status: "updated"` with `previous_factor`) instead of failing with "QU conversion already exists", so wrong factors such as Grocy's automatic 1:1 can be corrected. It is now marked destructive.
 - Tools that write a product (`purchase_product`, `consume_product`, `open_product`, `transfer_product`, `add_to_shopping_list`, `remove_from_shopping_list`, `add_product_barcode`, `create_quantity_unit_conversion`, and the parent product of `create_product` and `update_product`) only accept a product name that matches exactly or nearly. A partial match such as "oat" for "Oat milk" returns the candidate matches instead of writing.
@@ -49,7 +56,12 @@ a change in `X` adds features or contains breaking changes, so read it first.
 ### Fixed
 
 - `add_recipe_ingredients` treats an empty `qu_id` string as no unit ID. Before, it failed together with `unit_name` and was passed on to Grocy as the unit ID without it.
+- `upload_recipe_image` failed on every upload: the file name in the upload URL is now base64-encoded, as Grocy requires.
+- `get_recipes` and `get_recipes_fulfillment` no longer list Grocy's internal meal plan recipes (negative IDs), and recipe names resolve to user recipes only.
+- `get_recipes_fulfillment` no longer lists recipes without ingredients as cookable.
+- `create_recipe` and `add_recipe_ingredients` stored an amount given in another unit than the product's stock unit unconverted (250 g of a product stocked in cans of 240 g became 250 cans). They now convert it to the stock unit, as Grocy expects. Ingredients added this way before are still wrong: correct them with `update_recipe_ingredient`.
 - Unit names in `create_product` and `create_quantity_unit_conversion` resolved to the unit with the lowest ID when several units differ only by case ("Pack" and "pack"). The exact spelling now wins; without one, the tool returns the candidates instead of guessing.
+- `get_recipes(details=True)` returned ingredient amounts in the product's stock unit next to the ingredient's unit name (1.04 g instead of 250 g). The amount is now in the ingredient's unit, with `stock_amount` and `stock_unit_name` when the units differ.
 
 ### Internal
 

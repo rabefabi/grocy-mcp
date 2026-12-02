@@ -27,18 +27,6 @@ class TestRecipeShape:
             assert field not in first, f"Noise field '{field}' present in recipes"
         assert "id" in first
         assert "name" in first
-        # "type" is machine-actionable (Grocy uses "normal" vs "mealplan" to classify recipes)
-        # and must be present so agents can filter out Grocy-internal synthetic meal-plan entries
-        assert "type" in first
-
-    @pytest.mark.asyncio
-    async def test_get_recipes_type_filter_works(self, call_tool):
-        """type field in shaped get_recipes response enables correct filtration of mealplan entries."""
-        all_recipes = await call_tool("get_recipes")
-        if not all_recipes:
-            pytest.skip("No recipes; seed data required")
-        normal_recipes = [r for r in all_recipes if r.get("type") == "normal"]
-        assert len(normal_recipes) > 0, "No recipes with type='normal' found after shaping"
 
     @pytest.mark.asyncio
     async def test_get_recipes_fulfillment_excludes_noise(self, call_tool, api_get):
@@ -162,7 +150,7 @@ class TestProductShape:
     @pytest.mark.asyncio
     async def test_products_excludes_noise(self, call_tool):
         """get_products response excludes internal flag fields and retains id, name, qu_id_stock, location_id."""
-        result = await call_tool("get_products")
+        result = (await call_tool("get_products", limit=5))["items"]
         if not result:
             pytest.skip("No products; seed data required")
         first = result[0]
@@ -212,7 +200,7 @@ class TestProductShape:
                 else None
             )
 
-            result = await call_tool("get_products", query=prefix)
+            result = (await call_tool("get_products", query=prefix))["items"]
             by_id = {int(p["id"]): p for p in result}
 
             named = by_id[int(child["id"])]
@@ -333,6 +321,7 @@ class TestGetRecipesDetails:
                     "note": "sifted",
                     "ingredient_group": None,
                     "variable_amount": None,
+                    "optional": False,
                 }
             ]
             assert by_name[f"{prefix}-cake"]["ingredients"] == []
@@ -515,10 +504,12 @@ class TestGetProductsDetails:
                     f"/api/objects/quantity_unit_conversions/{conversion_id}"
                 )
 
-            short = await call_tool("get_products", query=product_name)
+            short = (await call_tool("get_products", query=product_name))["items"]
             assert "unit_conversions" not in short[0]
 
-            detailed = await call_tool("get_products", query=product_name, details=True)
+            detailed = (
+                await call_tool("get_products", query=product_name, details=True)
+            )["items"]
             conversions = detailed[0]["unit_conversions"]
             assert {
                 "id": int(conversion["id"]),
