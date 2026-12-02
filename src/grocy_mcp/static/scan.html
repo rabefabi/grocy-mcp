@@ -330,16 +330,22 @@ function stopCamera() {
   stream = null;
 }
 
+let candidate = { code: null, at: 0 };
 async function detectLoop() {
   if (!stream) return;
   const video = $("video");
   if (Date.now() >= pausedUntil && !$("qty").open && video.readyState >= 2) {
     try {
       const [hit] = await detector.detect(video);
-      if (hit) {
+      // Accept a code only when two reads in a row agree: a single misread
+      // can still pass the check digit.
+      if (hit && hit.rawValue === candidate.code && Date.now() - candidate.at < 1000) {
+        candidate = { code: null, at: 0 };
         pausedUntil = Date.now() + 1500; // one scan per package
         feedback();
         await scanned(hit.rawValue);
+      } else if (hit) {
+        candidate = { code: hit.rawValue, at: Date.now() };
       }
     } catch {}
   }
