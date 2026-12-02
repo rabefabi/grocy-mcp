@@ -188,7 +188,11 @@ The user can scan a location on the scanner page (`/scan` on the MCP server) ins
 2. A product with `elsewhere` has stock in other locations too. Ask whether the user moved it here; if so, set it to 0 there as well (a separate `set_stock_amount` for that location), or the stock counts twice.
 3. Resolve `unknown_barcodes` together, after the scanning, not one by one during it. `label` is the name the user typed on the page to recognise the package; it is only a hint, the barcode decides. Then: `lookup_product_openfoodfacts`, then `add_product_barcode` to an existing or a new product (see **grocy-product-management**). Call `get_scan_session(session_id=...)` again; they now appear under `products`.
 4. A product with `counted: null` has a barcode without package size: ask how much is there, or set the package size on the barcode.
-5. Show the summary (step 4 above), ask about `not_scanned`, then book everything in one `set_stock_amount(location_id=..., items=..., scan_session_id=...)`. That deletes the session, so book all confirmed counts in this one call.
+5. Show the summary (step 4 above), ask about `not_scanned`, then book everything in one `set_stock_amount(location_id=..., items=..., scan_session_id=...)`, passing each product's `opened` along with its `counted` amount. That deletes the session, so book all confirmed counts in this one call.
+
+### Opened packages and where they live
+
+Many households keep closed packages in a store room and the opened one where they cook. Grocy models this per product: the default location (`location_id`) receives purchases, the default consume location is where opened stock goes and where consumption takes from first, and `move_on_open` moves a package there when `open_product` marks it opened. When an inventory shows a product counted in one location with stock in another (`elsewhere`), and the user says "closed ones are there, opened ones here", offer `update_product(product_id=..., location_name=<store>, default_consume_location_name=<here>, move_on_open=True)`.
 
 A count of one product in passing ("there are only 2 cans of corn left in the pantry") is a one-item `set_stock_amount`; no summary needed.
 

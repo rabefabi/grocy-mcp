@@ -96,3 +96,76 @@ class TestSetStockAmount:
         finally:
             if product_id is not None:
                 api_delete(f"/api/objects/products/{product_id}")
+
+
+def _opened(api_get, product_id: int, location_id: int) -> float:
+    return sum(
+        float(e["amount"])
+        for e in api_get(f"/api/stock/products/{product_id}/entries")
+        if int(e["location_id"]) == location_id and int(e.get("open") or 0)
+    )
+
+
+class TestOpened:
+    @pytest.mark.asyncio
+    async def test_marks_exactly_the_opened_amount(
+        self, call_tool, api_get, api_delete, create_product_api, name_factory, two_locations
+    ):
+        counted, _ = two_locations
+        loc = int(counted["id"])
+        product_id = None
+        try:
+            product_id = int(create_product_api(name_factory("opened"))["id"])
+            await call_tool("purchase_product", product_id=product_id, amount=3, location_id=loc)
+
+            half = await call_tool(
+                "set_stock_amount", location_id=loc,
+                items=[{"product_id": product_id, "amount": 2.5, "opened": 0.5}],
+            )
+            assert half["status"] == "booked", half
+            assert half["items"][0]["opened"] == 0.5
+            assert _amounts(api_get, product_id) == {loc: 2.5}
+            assert _opened(api_get, product_id, loc) == 0.5
+
+            again = await call_tool(
+                "set_stock_amount", location_id=loc,
+                items=[{"product_id": product_id, "amount": 2.5, "opened": 0.5}],
+            )
+            assert again["items"][0]["change"] == 0
+            assert _opened(api_get, product_id, loc) == 0.5
+
+            closed = await call_tool(
+                "set_stock_amount", location_id=loc,
+                items=[{"product_id": product_id, "amount": 2.5, "opened": 0}],
+            )
+            assert closed["status"] == "booked", closed
+            assert _opened(api_get, product_id, loc) == 0
+            assert _amounts(api_get, product_id) == {loc: 2.5}
+        finally:
+            if product_id is not None:
+                api_delete(f"/api/objects/products/{product_id}")
+
+    @pytest.mark.asyncio
+    async def test_leaves_marks_when_opening_would_move_the_stock(
+        self, call_tool, api_get, api_delete, create_product_api, name_factory, two_locations
+    ):
+        counted, consume = two_locations
+        loc = int(counted["id"])
+        product_id = None
+        try:
+            product_id = int(create_product_api(name_factory("move-on-open"))["id"])
+            await call_tool(
+                "update_product", product_id=product_id, move_on_open=True,
+                default_consume_location_id=int(consume["id"]),
+            )
+            result = await call_tool(
+                "set_stock_amount", location_id=loc,
+                items=[{"product_id": product_id, "amount": 2, "opened": 0.5}],
+            )
+            assert result["status"] == "booked", result
+            assert "note" in result["items"][0]
+            assert _amounts(api_get, product_id) == {loc: 2.0}
+            assert _opened(api_get, product_id, loc) == 0
+        finally:
+            if product_id is not None:
+                api_delete(f"/api/objects/products/{product_id}")

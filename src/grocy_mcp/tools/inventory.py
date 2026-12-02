@@ -133,6 +133,70 @@ class StockCount(BaseModel):
         description="Quantity unit of amount, e.g. 'can' for 3 cans of a product "
         "stocked in g. Empty means the product's stock unit.",
     )
+    opened: float | None = Field(
+        None,
+        description="How much of amount is opened (same unit), e.g. the half "
+        "of an opened bag. Grocy's opened marks in this location are set to "
+        "match. Empty leaves them as they are.",
+    )
+
+
+_EPS = 1e-6
+
+
+def _set_opened(
+    client: GrocyClient, product: dict[str, Any], loc_id: int, opened: float
+) -> str | None:
+    """Mark exactly ``opened`` (stock unit) of the product's stock in the location as opened.
+
+    Opens only the missing amount (opening can shorten the best-before date)
+    and un-marks whole opened entries when there are too many. Returns a note
+    when it leaves the marks alone.
+    """
+    pid = int(product["id"])
+    consume_loc = product.get("default_consume_location_id")
+    def entries() -> list[dict[str, Any]]:
+        return [
+            e for e in client.get(f"/api/stock/products/{pid}/entries")
+            if int(e["location_id"]) == loc_id
+        ]
+    is_open = lambda e: bool(int(e.get("open") or 0))  # noqa: E731
+    now = sum(float(e["amount"]) for e in entries() if is_open(e))
+    if abs(now - opened) < _EPS:
+        return None
+    if now > opened:
+        for e in sorted((e for e in entries() if is_open(e)), key=lambda e: float(e["amount"])):
+            if now - opened < _EPS:
+                break
+            body = {
+                "amount": float(e["amount"]),
+                "best_before_date": e.get("best_before_date"),
+                "location_id": loc_id,
+                "open": False,
+                "price": e.get("price"),
+                "purchased_date": e.get("purchased_date"),
+                "note": e.get("note"),
+            }
+            client.put(f"/api/stock/entry/{int(e['id'])}", body)
+            now -= float(e["amount"])
+    missing = round(opened - now, 6)
+    if missing < _EPS:
+        return None
+    if int(product.get("move_on_open") or 0) and consume_loc and int(consume_loc) != loc_id:
+        return (
+            "opened not marked: the product moves to its consume location when "
+            "opened, so Grocy would take it out of this location"
+        )
+    for e in (e for e in entries() if not is_open(e)):
+        if missing < _EPS:
+            break
+        take = min(missing, float(e["amount"]))
+        client.post(
+            f"/api/stock/products/{pid}/open",
+            {"amount": take, "stock_entry_id": e["stock_id"]},
+        )
+        missing = round(missing - take, 6)
+    return None
 
 
 def _plan_count(
@@ -141,6 +205,8 @@ def _plan_count(
     """Resolve one counted item to {product, target, current} or {error, ...}."""
     if item.amount < 0:
         return {"error": "amount must not be negative"}
+    if item.opened is not None and not 0 <= item.opened <= item.amount:
+        return {"error": "opened must be between 0 and amount"}
     resolved = resolve_object(
         client,
         "products",
@@ -174,7 +240,10 @@ def _plan_count(
         for e in entries
         if int(e["product_id"]) == int(product["id"])
     )
-    return {"product": product, "target": target, "current": current}
+    opened = None
+    if item.opened is not None:
+        opened = item.opened if item.amount == 0 else item.opened * target / item.amount
+    return {"product": product, "target": target, "current": current, "opened": opened}
 
 
 def register(mcp: FastMCP, client: GrocyClient) -> None:
@@ -569,7 +638,8 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
 
         Args:
             items: The counted products. amount 0 removes the product's
-                   stock from the location.
+                   stock from the location; opened sets how much of it is
+                   marked as opened in Grocy.
             location_name: Storage location name (e.g., "Fridge")
             location_id: Storage location ID; if given with location_name,
                          both must name the same location
@@ -583,8 +653,9 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             error) or "partial" (Grocy failed mid-way: error names the
             failure, not_booked the item numbers left).
             location {id, name}; items (item, product_id, product_name,
-            before, after, change, unit_name; amounts in the product's
-            stock unit). scan_session_deleted when scan_session_id was given.
+            before, after, change, unit_name, opened; amounts in the
+            product's stock unit; note when the opened mark was left alone).
+            scan_session_deleted when scan_session_id was given.
         """
         resolved_location = resolve_object(
             client,
@@ -654,6 +725,9 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
                         f"/api/stock/products/{pid}/consume",
                         {"amount": -change, "location_id": loc_id},
                     )
+                note = None
+                if p["opened"] is not None:
+                    note = _set_opened(client, product, loc_id, p["opened"])
             except Exception as e:
                 log.error("Failed to set stock of product %s: %s", pid, e)
                 return {
@@ -672,6 +746,8 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
                     "after": p["target"],
                     "change": change,
                     "unit_name": unit_names.get(product.get("qu_id_stock")),
+                    **({"opened": p["opened"]} if p["opened"] is not None and not note else {}),
+                    **({"note": note} if note else {}),
                 }
             )
         response: dict[str, Any] = {

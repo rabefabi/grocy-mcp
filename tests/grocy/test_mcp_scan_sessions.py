@@ -145,7 +145,7 @@ class TestScanSessions:
             await _post(scan_api, f"sessions/{sid}/close", {})
             summary = await call_tool("get_scan_session", session_id=sid)
             lines = {p["product_id"]: p for p in summary["products"]}
-            assert (lines[flour]["packages"], lines[flour]["counted"]) == (1.5, 1500.0)
+            assert (lines[flour]["packages"], lines[flour]["counted"], lines[flour]["opened"]) == (1.5, 1500.0, 500.0)
             assert (lines[jar]["counted"], lines[jar].get("entered_amount"), lines[jar]["barcodes"]) == (350.0, True, [])
             assert summary["unknown_barcodes"] == []
 

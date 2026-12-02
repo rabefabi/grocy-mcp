@@ -16,6 +16,22 @@ if TYPE_CHECKING:
     from ..client import GrocyClient
 
 
+def _opened(item: dict[str, Any]) -> float:
+    """The opened part of a line, in the stock unit.
+
+    Packages: the fraction of the last one (2.5 packages -> half a package).
+    An entered amount: what is left over after whole packages, or all of it
+    when the package size is unknown (the user weighed an opened bag).
+    """
+    size = item["per_package"]
+    if item["amount"] is None:
+        return (item["count"] % 1) * (size or 0)
+    if not size:
+        return item["amount"]
+    rest = item["amount"] % size
+    return 0.0 if rest < 1e-6 or size - rest < 1e-6 else rest
+
+
 def summarize(client: GrocyClient, session: dict[str, Any]) -> dict[str, Any]:
     """A session with its lines resolved to products and compared to stock."""
     loc_id = int(session["location_id"])
@@ -53,6 +69,7 @@ def summarize(client: GrocyClient, session: dict[str, Any]) -> dict[str, Any]:
                 "barcodes": [],
                 "packages": 0.0,
                 "counted": 0.0,
+                "opened": 0.0,
                 "current": current.get(pid, 0.0),
                 "unit_name": item["unit_name"],
             },
@@ -74,12 +91,15 @@ def summarize(client: GrocyClient, session: dict[str, Any]) -> dict[str, Any]:
                 "with add_product_barcode(amount=...) or ask the user how much is there"
             )
             line["counted"] = None
+            line["opened"] = None
         elif line["counted"] is not None:
             line["counted"] += item["stock_amount"]
+            line["opened"] += _opened(item)
 
     for line in lines.values():
         if line["counted"] is not None:
             line["counted"] = round(line["counted"], 6)
+            line["opened"] = round(line["opened"], 6)
             line["change"] = round(line["counted"] - line["current"], 6)
 
     not_scanned = [
@@ -131,7 +151,9 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             counts, so ask before booking), products (product_id,
             product_name, barcodes, packages (fractions for opened ones),
             entered_amount (true when the user typed the amount in the stock
-            unit), counted, current, change, unit_name; amounts in the
+            unit), counted, opened (the part of counted in an opened
+            package: pass it to set_stock_amount), current, change,
+            unit_name; amounts in the
             product's stock unit; counted is null with an issue when a
             package size is unknown; elsewhere lists the product's stock in
             other locations: if the user moved it here, set it to 0 there
