@@ -60,7 +60,7 @@ class TestScanSessions:
             session = await _post(scan_api, "sessions", {"location_id": int(counted["id"])})
             sid = session["id"]
             for barcode, delta in ((code, 1), (code, 1), (unknown, 1), (unknown, -1), (unknown, 1)):
-                session = await _post(scan_api, f"sessions/{sid}/scans", {"barcode": barcode, "delta": delta})
+                session = await _post(scan_api, f"sessions/{sid}/lines", {"barcode": barcode, "delta": delta})
             assert {(l["barcode"], l["count"], l["product_name"]) for l in session["lines"]} == {
                 (code, 2, scanned_name),
                 (unknown, 1, None),
@@ -73,16 +73,16 @@ class TestScanSessions:
 
             closed = await _post(scan_api, f"sessions/{sid}/close", {})
             assert closed["closed_at"]
-            late = await scan_api.post(f"sessions/{sid}/scans", json={"barcode": code})
+            late = await scan_api.post(f"sessions/{sid}/lines", json={"barcode": code, "delta": 1})
             assert late.status_code == 409
 
             summary = await call_tool("get_scan_session")
             assert summary["session_id"] == sid
             [line] = summary["products"]
-            assert (line["product_id"], line["scans"], line["counted"], line["current"], line["change"]) == (
+            assert (line["product_id"], line["packages"], line["counted"], line["current"], line["change"]) == (
                 scanned, 2, 2.0, 3.0, -1.0
             )
-            assert summary["unknown_barcodes"] == [{"barcode": unknown, "scans": 1}]
+            assert summary["unknown_barcodes"] == [{"barcode": unknown, "count": 1}]
             assert skipped in [p["product_id"] for p in summary["not_scanned"]]
 
             wrong = await call_tool(
@@ -102,6 +102,43 @@ class TestScanSessions:
             assert booked["status"] == "booked", booked
             assert booked["scan_session_deleted"] is True
             assert scan_sessions.get_session(sid) is None
+        finally:
+            for pid in product_ids:
+                api_delete(f"/api/objects/products/{pid}")
+
+    @pytest.mark.asyncio
+    async def test_opened_packages_and_products_without_barcode(
+        self, scan_api, call_tool, api_get, api_post, api_delete, create_product_api, name_factory, two_locations
+    ):
+        counted, _ = two_locations
+        flour_name, jar_name = name_factory("flour"), name_factory("jar")
+        code = f"TEST-{time.time_ns()}"
+        product_ids: list[int] = []
+        try:
+            flour = int(create_product_api(flour_name)["id"])
+            jar = int(create_product_api(jar_name)["id"])
+            product_ids += [flour, jar]
+            # Package size on the barcode: one scan = 1000 stock units (e.g. g).
+            qu_id = int(api_get(f"/api/objects/products/{flour}")["qu_id_stock"])
+            api_post("/api/objects/product_barcodes", {"product_id": flour, "barcode": code, "amount": 1000, "qu_id": qu_id})
+
+            sid = (await _post(scan_api, "sessions", {"location_id": int(counted["id"])}))["id"]
+            await _post(scan_api, f"sessions/{sid}/lines", {"barcode": code, "delta": 1})
+            await _post(scan_api, f"sessions/{sid}/lines", {"barcode": code, "count": 1.5})
+            page = await _post(scan_api, f"sessions/{sid}/lines", {"product_id": jar, "delta": 1})
+            by_key = {l["key"]: l for l in page["lines"]}
+            assert (by_key[f"b:{code}"]["count"], by_key[f"b:{code}"]["per_package"], by_key[f"b:{code}"]["stock_amount"]) == (1.5, 1000.0, 1500.0)
+            assert by_key[f"p:{jar}"]["product_name"] == jar_name
+
+            await _post(scan_api, f"sessions/{sid}/lines", {"product_id": jar, "amount": 350})
+            await _post(scan_api, f"sessions/{sid}/close", {})
+            summary = await call_tool("get_scan_session", session_id=sid)
+            lines = {p["product_id"]: p for p in summary["products"]}
+            assert (lines[flour]["packages"], lines[flour]["counted"]) == (1.5, 1500.0)
+            assert (lines[jar]["counted"], lines[jar].get("entered_amount"), lines[jar]["barcodes"]) == (350.0, True, [])
+
+            names = {p["name"] for p in (await scan_api.get("products")).json()}
+            assert {flour_name, jar_name} <= names
         finally:
             for pid in product_ids:
                 api_delete(f"/api/objects/products/{pid}")

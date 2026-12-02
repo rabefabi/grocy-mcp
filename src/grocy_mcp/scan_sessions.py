@@ -1,11 +1,17 @@
 """
-Scan sessions: barcodes scanned at one location during an inventory.
+Scan sessions: what was counted at one location during an inventory.
 
 The scanner page (``/scan``) writes them here over a small HTTP API; the MCP
 tool ``get_scan_session`` reads them, and ``set_stock_amount`` deletes a
 session once it is booked. Sessions live in one JSON file in the data
 directory, so they survive a restart. There is at most one session per
 location: starting a new one replaces the old one.
+
+A session holds lines, keyed ``b:<barcode>`` for a scanned barcode or
+``p:<product id>`` for a product picked by name. Each line has ``count``,
+the number of packages (fractions for opened ones), and optionally
+``amount``, the total in the product's stock unit, which then wins over
+``count``.
 """
 
 from __future__ import annotations
@@ -23,7 +29,9 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse
 
 from .config import get_settings
-from .utils.barcodes import clean_barcode, find_barcode
+from .utils.barcodes import barcode_key, clean_barcode
+from .utils.shape import names_by_id
+from .utils.units import Factors, conversion_factors, convert
 
 if TYPE_CHECKING:
     from mcp.server.fastmcp import FastMCP
@@ -82,7 +90,7 @@ def start_session(location_id: int, location_name: str | None) -> dict[str, Any]
         "location_name": location_name,
         "created_at": _now(),
         "closed_at": None,
-        "scans": {},
+        "lines": {},
     }
     with _lock:
         sessions = {
@@ -93,19 +101,43 @@ def start_session(location_id: int, location_name: str | None) -> dict[str, Any]
     return session
 
 
-def count_scan(session_id: str, barcode: str, delta: int) -> dict[str, Any] | None:
-    """Add delta to a barcode's count; at 0 the barcode is dropped. None if no open session."""
+def update_line(
+    session_id: str,
+    *,
+    barcode: str = "",
+    product_id: int | None = None,
+    delta: float = 0,
+    count: float | None = None,
+    amount: float | None = None,
+) -> dict[str, Any] | None:
+    """Change one line of an open session. None if there is no such open session.
+
+    delta adds packages; count sets the packages and clears the amount;
+    amount sets the total in the stock unit. A line at 0 or less is dropped.
+    """
     code = clean_barcode(barcode)
+    if code:
+        key, line = f"b:{code}", {"barcode": code}
+    elif product_id is not None:
+        key, line = f"p:{int(product_id)}", {"product_id": int(product_id)}
+    else:
+        return None
     with _lock:
         sessions = _load()
         session = sessions.get(session_id)
-        if session is None or session.get("closed_at") or not code:
+        if session is None or session.get("closed_at"):
             return None
-        count = max(0, int(session["scans"].get(code, 0)) + delta)
-        if count:
-            session["scans"][code] = count
+        line = session["lines"].get(key) or {**line, "count": 0.0, "amount": None}
+        if amount is not None:
+            line["amount"] = float(amount)
+        elif count is not None:
+            line["count"], line["amount"] = float(count), None
         else:
-            session["scans"].pop(code, None)
+            line["count"] += delta
+        if (line["amount"] if line["amount"] is not None else line["count"]) > 0:
+            session["lines"][key] = line
+        else:
+            session["lines"].pop(key, None)
         _save(sessions)
         return session
 
@@ -130,23 +162,72 @@ def delete_session(session_id: str) -> bool:
         return True
 
 
+def per_package(
+    product: dict[str, Any], barcode_row: dict[str, Any] | None, factors: Factors
+) -> float | None:
+    """Stock amount one package stands for; None if unknown.
+
+    The barcode's amount (package size) in its unit, otherwise one purchase
+    unit of the product; converted to the stock unit.
+    """
+    pid = int(product["id"])
+    stock_qu = int(product["qu_id_stock"])
+    if barcode_row and barcode_row.get("amount"):
+        qu = int(barcode_row.get("qu_id") or stock_qu)
+        return convert(factors, pid, float(barcode_row["amount"]), qu, stock_qu)
+    return convert(factors, pid, 1.0, int(product.get("qu_id_purchase") or stock_qu), stock_qu)
+
+
+def resolve_lines(client: GrocyClient, session: dict[str, Any]) -> list[dict[str, Any]]:
+    """The session's lines with product, stock unit and stock amount.
+
+    Each line: key, barcode, product_id, product_name (None for an unknown
+    barcode), count, amount, unit_name, per_package and stock_amount (the
+    line in the stock unit; None when the package size is unknown).
+    """
+    barcodes = {
+        barcode_key(str(r.get("barcode") or "")): r
+        for r in sorted(
+            client.get("/api/objects/product_barcodes"), key=lambda r: -int(r["id"])
+        )
+    }  # oldest row wins on equal keys, as in find_barcode
+    products = {int(p["id"]): p for p in client.get("/api/objects/products")}
+    unit_names = names_by_id(client.get("/api/objects/quantity_units"))
+    factors = conversion_factors(client)
+
+    resolved = []
+    for key, line in session["lines"].items():
+        row = barcodes.get(barcode_key(line["barcode"])) if line.get("barcode") else None
+        pid = int(row["product_id"]) if row else line.get("product_id")
+        product = products.get(pid) if pid is not None else None
+        out: dict[str, Any] = {
+            "key": key,
+            "barcode": line.get("barcode"),
+            "product_id": pid if product else None,
+            "product_name": product.get("name") if product else None,
+            "count": line["count"],
+            "amount": line["amount"],
+            "unit_name": None,
+            "per_package": None,
+            "stock_amount": None,
+        }
+        if product:
+            size = per_package(product, row, factors)
+            out["unit_name"] = unit_names.get(product.get("qu_id_stock"))
+            out["per_package"] = size
+            if line["amount"] is not None:
+                out["stock_amount"] = line["amount"]
+            elif size is not None:
+                out["stock_amount"] = round(line["count"] * size, 6)
+        resolved.append(out)
+    return resolved
+
+
 def register(mcp: FastMCP, client: GrocyClient) -> None:
     """Register the scanner page and its HTTP API."""
 
-    def _product_name(barcode: str) -> str | None:
-        row = find_barcode(client, barcode)
-        if row is None:
-            return None
-        return client.get(f"/api/objects/products/{int(row['product_id'])}").get("name")
-
-    def _with_names(session: dict[str, Any]) -> dict[str, Any]:
-        return {
-            **session,
-            "lines": [
-                {"barcode": code, "count": n, "product_name": _product_name(code)}
-                for code, n in session["scans"].items()
-            ],
-        }
+    def _for_page(session: dict[str, Any]) -> dict[str, Any]:
+        return {**session, "lines": resolve_lines(client, session)}
 
     @mcp.custom_route("/scan", methods=["GET"])
     async def scan_page(request: Request) -> HTMLResponse:
@@ -155,13 +236,11 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
 
     @mcp.custom_route("/scan/api/locations", methods=["GET"])
     async def scan_locations(request: Request) -> JSONResponse:
-        locations = client.get("/api/objects/locations")
-        return JSONResponse(
-            sorted(
-                ({"id": int(loc["id"]), "name": loc.get("name")} for loc in locations),
-                key=lambda loc: (loc["name"] or "").casefold(),
-            )
-        )
+        return JSONResponse(_names(client.get("/api/objects/locations")))
+
+    @mcp.custom_route("/scan/api/products", methods=["GET"])
+    async def scan_products(request: Request) -> JSONResponse:
+        return JSONResponse(_names(client.get("/api/objects/products")))
 
     @mcp.custom_route("/scan/api/sessions", methods=["POST"])
     async def scan_start(request: Request) -> JSONResponse:
@@ -171,33 +250,51 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         except Exception:
             return JSONResponse({"error": "Unknown location"}, status_code=400)
         session = start_session(int(location["id"]), location.get("name"))
-        return JSONResponse(_with_names(session))
+        return JSONResponse(_for_page(session))
 
     @mcp.custom_route("/scan/api/sessions/{session_id}", methods=["GET"])
     async def scan_get(request: Request) -> JSONResponse:
         session = get_session(request.path_params["session_id"])
         if session is None:
             return JSONResponse({"error": "Unknown session"}, status_code=404)
-        return JSONResponse(_with_names(session))
+        return JSONResponse(_for_page(session))
 
-    @mcp.custom_route("/scan/api/sessions/{session_id}/scans", methods=["POST"])
-    async def scan_count(request: Request) -> JSONResponse:
+    @mcp.custom_route("/scan/api/sessions/{session_id}/lines", methods=["POST"])
+    async def scan_line(request: Request) -> JSONResponse:
+        """Body: barcode or product_id, and one of delta (+1/-1), count, amount."""
         body = await request.json()
-        delta = int(body.get("delta", 1))
-        if delta not in (-1, 1):
-            return JSONResponse({"error": "delta must be 1 or -1"}, status_code=400)
-        session = count_scan(
-            request.path_params["session_id"], str(body.get("barcode") or ""), delta
+        try:
+            delta = float(body.get("delta") or 0)
+            count = None if body.get("count") is None else float(body["count"])
+            amount = None if body.get("amount") is None else float(body["amount"])
+            product_id = None if body.get("product_id") is None else int(body["product_id"])
+        except (TypeError, ValueError):
+            return JSONResponse({"error": "delta, count, amount must be numbers"}, status_code=400)
+        session = update_line(
+            request.path_params["session_id"],
+            barcode=str(body.get("barcode") or ""),
+            product_id=product_id,
+            delta=delta,
+            count=count,
+            amount=amount,
         )
         if session is None:
             return JSONResponse(
-                {"error": "No open session with that ID, or empty barcode"}, status_code=409
+                {"error": "No open session with that ID, or neither barcode nor product_id"},
+                status_code=409,
             )
-        return JSONResponse(_with_names(session))
+        return JSONResponse(_for_page(session))
 
     @mcp.custom_route("/scan/api/sessions/{session_id}/close", methods=["POST"])
     async def scan_close(request: Request) -> JSONResponse:
         session = close_session(request.path_params["session_id"])
         if session is None:
             return JSONResponse({"error": "Unknown session"}, status_code=404)
-        return JSONResponse(_with_names(session))
+        return JSONResponse(_for_page(session))
+
+
+def _names(objects: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return sorted(
+        ({"id": int(o["id"]), "name": o.get("name")} for o in objects),
+        key=lambda o: (o["name"] or "").casefold(),
+    )

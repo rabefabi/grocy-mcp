@@ -8,9 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 from .. import scan_sessions
 from ..utils.annotations import READ_ONLY
-from ..utils.barcodes import barcode_key
 from ..utils.shape import names_by_id
-from ..utils.units import conversion_factors, convert
 
 if TYPE_CHECKING:
     from mcp.server.fastmcp import FastMCP
@@ -18,34 +16,11 @@ if TYPE_CHECKING:
     from ..client import GrocyClient
 
 
-def _per_scan(
-    product: dict[str, Any], row: dict[str, Any], factors: dict[Any, float]
-) -> float | None:
-    """Stock amount one scan of this barcode stands for; None if unknown.
-
-    The barcode's amount (package size) in its unit, otherwise one purchase
-    unit of the product; converted to the stock unit.
-    """
-    pid = int(product["id"])
-    stock_qu = int(product["qu_id_stock"])
-    if row.get("amount"):
-        qu = int(row.get("qu_id") or stock_qu)
-        return convert(factors, pid, float(row["amount"]), qu, stock_qu)
-    return convert(factors, pid, 1.0, int(product.get("qu_id_purchase") or stock_qu), stock_qu)
-
-
 def summarize(client: GrocyClient, session: dict[str, Any]) -> dict[str, Any]:
-    """A session with its scans resolved to products and compared to stock."""
+    """A session with its lines resolved to products and compared to stock."""
     loc_id = int(session["location_id"])
-    barcodes = {
-        barcode_key(str(r.get("barcode") or "")): r
-        for r in sorted(
-            client.get("/api/objects/product_barcodes"), key=lambda r: -int(r["id"])
-        )
-    }  # oldest row wins on equal keys, as in find_barcode
     products = {int(p["id"]): p for p in client.get("/api/objects/products")}
     unit_names = names_by_id(client.get("/api/objects/quantity_units"))
-    factors = conversion_factors(client)
 
     current: dict[int, float] = {}
     for e in client.get(f"/api/stock/locations/{loc_id}/entries"):
@@ -54,35 +29,37 @@ def summarize(client: GrocyClient, session: dict[str, Any]) -> dict[str, Any]:
 
     lines: dict[int, dict[str, Any]] = {}
     unknown: list[dict[str, Any]] = []
-    for code, scans in session["scans"].items():
-        row = barcodes.get(barcode_key(code))
-        product = products.get(int(row["product_id"])) if row else None
-        if row is None or product is None:
-            unknown.append({"barcode": code, "scans": scans})
+    for item in scan_sessions.resolve_lines(client, session):
+        pid = item["product_id"]
+        if pid is None:
+            unknown.append({"barcode": item["barcode"], "count": item["count"]})
             continue
-        pid = int(product["id"])
         line = lines.setdefault(
             pid,
             {
                 "product_id": pid,
-                "product_name": product.get("name"),
+                "product_name": item["product_name"],
                 "barcodes": [],
-                "scans": 0,
+                "packages": 0.0,
                 "counted": 0.0,
                 "current": current.get(pid, 0.0),
-                "unit_name": unit_names.get(product.get("qu_id_stock")),
+                "unit_name": item["unit_name"],
             },
         )
-        line["barcodes"].append(code)
-        line["scans"] += scans
-        per_scan = _per_scan(product, row, factors)
-        if per_scan is None:
+        if item["barcode"]:
+            line["barcodes"].append(item["barcode"])
+        if item["amount"] is None:
+            line["packages"] += item["count"]
+        else:
+            line["entered_amount"] = True
+        if item["stock_amount"] is None:
             line["issue"] = (
-                f"Unknown package size for barcode {code}: set it with "
-                "add_product_barcode(amount=...) or ask the user how much is there"
+                f"Unknown package size for {item['barcode'] or 'the product'}: set it "
+                "with add_product_barcode(amount=...) or ask the user how much is there"
             )
-        if line["counted"] is not None:
-            line["counted"] = None if per_scan is None else line["counted"] + scans * per_scan
+            line["counted"] = None
+        elif line["counted"] is not None:
+            line["counted"] += item["stock_amount"]
 
     for line in lines.values():
         if line["counted"] is not None:
@@ -116,8 +93,10 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
     @mcp.tool(annotations=READ_ONLY)
     def get_scan_session(session_id: str = "") -> dict[str, Any]:
         """
-        Get a scan session: the barcodes the user scanned at one location
-        on the scanner page, compared to Grocy's stock there.
+        Get a scan session: what the user counted at one location on the
+        scanner page (scanned barcodes, products picked by name, opened
+        packages as fractions or as an entered amount), compared to Grocy's
+        stock there.
 
         Use it when the user says they finished scanning. Without session_id
         it returns the most recently finished session. Show the user a
@@ -134,10 +113,11 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             session_id, location {id, name}, created_at, closed_at (null
             while the user is still scanning; an old closed_at means stale
             counts, so ask before booking), products (product_id,
-            product_name, barcodes, scans, counted, current, change,
-            unit_name; amounts in the product's stock unit; counted is null
-            with an issue when a barcode's package size is unknown),
-            unknown_barcodes ({barcode, scans}), not_scanned (products Grocy
+            product_name, barcodes, packages (fractions for opened ones),
+            entered_amount (true when the user typed the amount in the stock
+            unit), counted, current, change, unit_name; amounts in the
+            product's stock unit; counted is null with an issue when a
+            package size is unknown), unknown_barcodes ({barcode, count}), not_scanned (products Grocy
             lists in the location that were not scanned: gone, or skipped?
             Ask the user).
         """

@@ -10,10 +10,11 @@
   body { margin: 0; font: 16px/1.4 system-ui, sans-serif; padding: 12px; padding-bottom: 96px; max-width: 640px; margin-inline: auto; }
   h1 { font-size: 1.2rem; margin: 0 0 12px; }
   select, input, button { font: inherit; padding: 10px 12px; border-radius: 8px; border: 1px solid #8884; }
-  button { cursor: pointer; background: #8881; }
+  button { cursor: pointer; background: #8881; color: inherit; }
   button.primary { background: var(--accent); color: #fff; border-color: transparent; }
   .row { display: flex; gap: 8px; align-items: center; }
   .row > .grow { flex: 1; min-width: 0; }
+  form.row { margin-top: 8px; }
   #camera { position: relative; margin: 12px 0; border-radius: 12px; overflow: hidden; background: #000; aspect-ratio: 4 / 3; }
   #camera video { width: 100%; height: 100%; object-fit: cover; display: block; }
   #camera.hit { outline: 4px solid var(--accent); outline-offset: -4px; }
@@ -23,9 +24,17 @@
   li .name { font-weight: 600; overflow-wrap: anywhere; }
   li .name.unknown { color: var(--warn); }
   li .code { color: var(--muted); font-size: .85rem; font-family: ui-monospace, monospace; }
-  li .count { min-width: 2ch; text-align: center; font-weight: 700; font-variant-numeric: tabular-nums; }
-  li button { width: 44px; padding: 8px 0; }
+  li .qty { min-width: 4.5ch; text-align: center; font-weight: 700; font-variant-numeric: tabular-nums; padding: 8px 4px; }
+  li .pm { width: 44px; padding: 8px 0; }
   li.flash { background: #2e7d3222; }
+  dialog { border: 1px solid #8886; border-radius: 12px; padding: 16px; width: min(92vw, 420px); background: Canvas; color: CanvasText; }
+  dialog h2 { font-size: 1.05rem; margin: 0 0 12px; overflow-wrap: anywhere; }
+  dialog .modes { display: flex; gap: 16px; margin-bottom: 12px; }
+  dialog .quick { display: flex; gap: 8px; margin-bottom: 12px; }
+  dialog .quick button { flex: 1; }
+  dialog input { width: 100%; font-size: 1.3rem; text-align: center; }
+  dialog .actions { display: flex; gap: 8px; margin-top: 16px; }
+  dialog .hint { color: var(--muted); font-size: .85rem; margin-top: 6px; min-height: 1.2em; }
   footer { position: fixed; inset: auto 0 0 0; padding: 12px; background: Canvas; border-top: 1px solid #8884; }
   footer .row { max-width: 640px; margin-inline: auto; }
   [hidden] { display: none !important; }
@@ -35,7 +44,7 @@
 <h1>Grocy scanner</h1>
 
 <section id="start">
-  <p>Pick the location you are counting, then scan every package once.</p>
+  <p>Pick the location you are counting, then scan every package once. Tap a number to enter an opened package.</p>
   <div class="row">
     <select id="location" class="grow" aria-label="Location"></select>
     <button id="startBtn" class="primary">Start</button>
@@ -50,6 +59,11 @@
     <input id="code" class="grow" inputmode="numeric" autocomplete="off" placeholder="Type a barcode">
     <button>Add</button>
   </form>
+  <form id="byName" class="row">
+    <input id="productName" class="grow" list="products" autocomplete="off" placeholder="Product without barcode">
+    <button>Add</button>
+  </form>
+  <datalist id="products"></datalist>
   <ul id="lines"></ul>
 </section>
 
@@ -62,10 +76,34 @@
   <div class="row"><button id="doneBtn" class="primary grow">Done</button></div>
 </footer>
 
+<dialog id="qty">
+  <form method="dialog" id="qtyForm">
+    <h2 id="qtyTitle"></h2>
+    <div class="modes">
+      <label><input type="radio" name="mode" value="count" checked> Packages</label>
+      <label id="unitMode"><input type="radio" name="mode" value="amount"> <span id="unitName"></span></label>
+    </div>
+    <div class="quick" id="quick">
+      <button type="button" data-add="0.25">+¼</button>
+      <button type="button" data-add="0.5">+½</button>
+      <button type="button" data-add="0.75">+¾</button>
+      <button type="button" data-add="0">0</button>
+    </div>
+    <input id="qtyValue" inputmode="decimal" autocomplete="off" aria-label="Quantity">
+    <div class="hint" id="qtyHint"></div>
+    <div class="actions">
+      <button type="button" id="qtyRemove">Remove</button>
+      <span class="grow" style="flex:1"></span>
+      <button type="button" id="qtyCancel">Cancel</button>
+      <button value="ok" class="primary">OK</button>
+    </div>
+  </form>
+</dialog>
+
 <script>
 const base = location.pathname.replace(/\/?$/, "/") + "api/";
 const $ = (id) => document.getElementById(id);
-let session = null, detector = null, stream = null, pausedUntil = 0;
+let session = null, detector = null, stream = null, pausedUntil = 0, products = [], editing = null;
 
 async function api(path, body) {
   const res = await fetch(base + path, body === undefined ? {} : {
@@ -76,6 +114,12 @@ async function api(path, body) {
   return data;
 }
 
+const fmt = (n) => Number(n).toLocaleString(undefined, { maximumFractionDigits: 2 });
+const parse = (s) => Number(String(s).trim().replace(",", "."));
+const ident = (l) => (l.barcode ? { barcode: l.barcode } : { product_id: l.product_id });
+const label = (l) => l.product_name || "Unknown barcode";
+const qtyText = (l) => (l.amount != null ? `${fmt(l.amount)} ${l.unit_name || ""}`.trim() : fmt(l.count));
+
 function status(text) { $("status").textContent = text; }
 
 function show(name) {
@@ -85,34 +129,98 @@ function show(name) {
 
 function render(highlight) {
   $("locName").textContent = session.location_name;
-  const total = session.lines.reduce((n, l) => n + l.count, 0);
-  $("total").textContent = total ? `${total} scanned` : "";
-  const ul = $("lines");
-  ul.replaceChildren(...[...session.lines].reverse().map((l) => {
+  $("total").textContent = session.lines.length ? `${session.lines.length} products` : "";
+  $("lines").replaceChildren(...[...session.lines].reverse().map((l) => {
     const li = document.createElement("li");
-    if (l.barcode === highlight) li.className = "flash";
+    if (l.key === highlight) li.className = "flash";
     li.innerHTML = `<div class="grow"><div class="name"></div><div class="code"></div></div>
-      <button aria-label="Minus one">−</button><span class="count"></span><button aria-label="Plus one">+</button>`;
+      <button class="pm" aria-label="Minus one">−</button><button class="qty" aria-label="Edit quantity"></button><button class="pm" aria-label="Plus one">+</button>`;
     const name = li.querySelector(".name");
-    name.textContent = l.product_name || "Unknown barcode";
+    name.textContent = label(l);
     name.classList.toggle("unknown", !l.product_name);
-    li.querySelector(".code").textContent = l.barcode;
-    li.querySelector(".count").textContent = l.count;
-    const [minus, plus] = li.querySelectorAll("button");
-    minus.onclick = () => count(l.barcode, -1);
-    plus.onclick = () => count(l.barcode, 1);
+    li.querySelector(".code").textContent = l.barcode || "no barcode";
+    li.querySelector(".qty").textContent = qtyText(l);
+    const [minus, qty, plus] = li.querySelectorAll("button");
+    minus.onclick = () => step(l, -1);
+    plus.onclick = () => step(l, 1);
+    qty.onclick = () => openQty(l);
     return li;
   }));
 }
 
-async function count(barcode, delta) {
+async function send(target, change, key) {
   try {
-    session = await api(`sessions/${session.id}/scans`, { barcode, delta });
-    render(barcode);
-    const line = session.lines.find((l) => l.barcode === barcode);
-    if (delta > 0) status(`${line?.product_name || "Unknown barcode"} ${barcode} → ${line?.count}`);
+    session = await api(`sessions/${session.id}/lines`, { ...target, ...change });
+    render(key);
+    return session.lines.find((l) => l.key === key);
   } catch (e) { status(`Error: ${e.message}`); }
 }
+
+// One package more or less. A line with an entered amount moves by one
+// package size; without a known size the quantity dialog has to do it.
+async function step(line, delta) {
+  if (line.amount != null) {
+    if (!line.per_package) { status(`${label(line)}: change the amount by tapping it.`); return; }
+    return send(ident(line), { amount: line.amount + delta * line.per_package }, line.key);
+  }
+  return send(ident(line), { delta }, line.key);
+}
+
+async function scanned(barcode) {
+  const key = `b:${barcode}`;
+  const known = session.lines.find((l) => l.key === key);
+  const line = known ? await step(known, 1) : await send({ barcode }, { delta: 1 }, key);
+  if (line) status(`${label(line)} ${barcode} → ${qtyText(line)}`);
+}
+
+function openQty(line) {
+  editing = line;
+  $("qty").returnValue = "";
+  $("qtyTitle").textContent = label(line);
+  $("unitName").textContent = line.unit_name || "";
+  $("unitMode").hidden = !line.unit_name;
+  const mode = line.amount != null ? "amount" : "count";
+  $("qtyForm").mode.value = mode;
+  $("qtyValue").value = fmt(line.amount != null ? line.amount : line.count);
+  syncMode();
+  $("qty").showModal();
+}
+
+function syncMode() {
+  const amountMode = $("qtyForm").mode.value === "amount";
+  $("quick").hidden = amountMode;
+  const l = editing;
+  $("qtyHint").textContent = amountMode
+    ? `Total in ${l.unit_name}${l.per_package ? `, one package = ${fmt(l.per_package)}` : ""}`
+    : l.per_package && l.unit_name ? `One package = ${fmt(l.per_package)} ${l.unit_name}` : "";
+}
+
+for (const r of $("qtyForm").mode) r.onchange = () => {
+  // Carry the value over when switching, if the package size is known.
+  const v = parse($("qtyValue").value), size = editing.per_package;
+  if (size && Number.isFinite(v)) $("qtyValue").value = fmt($("qtyForm").mode.value === "amount" ? v * size : v / size);
+  syncMode();
+};
+
+for (const b of $("quick").querySelectorAll("button")) b.onclick = () => {
+  const add = Number(b.dataset.add), v = parse($("qtyValue").value) || 0;
+  $("qtyValue").value = fmt(add === 0 ? 0 : Math.floor(v) + add);
+};
+
+$("qtyCancel").onclick = () => $("qty").close("cancel");
+
+$("qtyRemove").onclick = async () => {
+  $("qty").close("remove");
+  await send(ident(editing), { count: 0 }, editing.key);
+};
+
+$("qty").onclose = async () => {
+  if ($("qty").returnValue !== "ok") return;
+  const v = parse($("qtyValue").value);
+  if (!Number.isFinite(v) || v < 0) { status("Not a number"); return; }
+  const change = $("qtyForm").mode.value === "amount" ? { amount: v } : { count: v };
+  await send(ident(editing), change, editing.key);
+};
 
 let audio;
 function feedback() {
@@ -155,13 +263,13 @@ function stopCamera() {
 async function detectLoop() {
   if (!stream) return;
   const video = $("video");
-  if (Date.now() >= pausedUntil && video.readyState >= 2) {
+  if (Date.now() >= pausedUntil && !$("qty").open && video.readyState >= 2) {
     try {
       const [hit] = await detector.detect(video);
       if (hit) {
         pausedUntil = Date.now() + 1500; // one scan per package
         feedback();
-        await count(hit.rawValue, 1);
+        await scanned(hit.rawValue);
       }
     } catch {}
   }
@@ -184,8 +292,20 @@ $("startBtn").onclick = async () => {
 $("manual").onsubmit = (ev) => {
   ev.preventDefault();
   const code = $("code").value.trim();
-  if (code) count(code, 1);
+  if (code) scanned(code);
   $("code").value = "";
+};
+
+$("byName").onsubmit = async (ev) => {
+  ev.preventDefault();
+  const name = $("productName").value.trim().toLowerCase();
+  const product = products.find((p) => (p.name || "").toLowerCase() === name);
+  if (!product) { status("Pick a product from the list"); return; }
+  $("productName").value = "";
+  const key = `p:${product.id}`;
+  const known = session.lines.find((l) => l.key === key);
+  const line = known ? await step(known, 1) : await send({ product_id: product.id }, { delta: 1 }, key);
+  if (line) openQty(line);
 };
 
 $("doneBtn").onclick = async () => {
@@ -203,8 +323,10 @@ $("againBtn").onclick = () => show("start");
 
 (async () => {
   try {
-    const locations = await api("locations");
+    const [locations, productList] = await Promise.all([api("locations"), api("products")]);
+    products = productList;
     $("location").replaceChildren(...locations.map((l) => new Option(l.name, l.id)));
+    $("products").replaceChildren(...products.map((p) => new Option(p.name)));
     const resume = localStorage.getItem("scanSession");
     if (resume) {
       try {

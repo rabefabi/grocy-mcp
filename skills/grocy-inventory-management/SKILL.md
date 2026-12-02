@@ -182,9 +182,9 @@ Use `set_stock_amount`, not `consume_product`/`purchase_product`, when the user 
 
 ### With the scanner page
 
-The user can scan a location on the scanner page (`/scan` on the MCP server) instead of dictating. When they say they finished scanning:
+The user can scan a location on the scanner page (`/scan` on the MCP server) instead of dictating. There they can also add products without a barcode by name and enter opened packages as fractions or as an amount in the stock unit. When they say they finished scanning:
 
-1. `get_scan_session()` returns the last finished session: `products` (scans converted to `counted` in the stock unit, next to `current` and `change`), `unknown_barcodes` and `not_scanned`. An old `closed_at` means stale counts: ask before using them.
+1. `get_scan_session()` returns the last finished session: `products` (`packages` and entered amounts converted to `counted` in the stock unit, next to `current` and `change`), `unknown_barcodes` and `not_scanned`. An old `closed_at` means stale counts: ask before using them.
 2. Resolve `unknown_barcodes` together, after the scanning, not one by one during it: `lookup_product_openfoodfacts`, then `add_product_barcode` to an existing or a new product (see **grocy-product-management**). Call `get_scan_session(session_id=...)` again; they now appear under `products`.
 3. A product with `counted: null` has a barcode without package size: ask how much is there, or set the package size on the barcode.
 4. Show the summary (step 4 above), ask about `not_scanned`, then book everything in one `set_stock_amount(location_id=..., items=..., scan_session_id=...)`. That deletes the session, so book all confirmed counts in this one call.
