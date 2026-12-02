@@ -28,6 +28,7 @@
   li .pm { width: 44px; padding: 8px 0; }
   li.flash { background: #2e7d3222; }
   li.zero { opacity: .45; }
+  li.pending .qty, li.pending .name { opacity: .55; }
   li .hint { color: var(--warn); font-size: .85rem; overflow-wrap: anywhere; }
   #flash { position: fixed; inset: 0; background: var(--accent); opacity: 0; pointer-events: none; z-index: 10; }
   #flash.on { animation: flash .5s ease-out; }
@@ -136,7 +137,7 @@ async function api(path, body) {
 const fmt = (n) => Number(n).toLocaleString(undefined, { maximumFractionDigits: 2 });
 const parse = (s) => Number(String(s).trim().replace(",", "."));
 const ident = (l) => (l.barcode ? { barcode: l.barcode } : { product_id: l.product_id });
-const label = (l) => l.product_name || l.label || offName(l.barcode) || "Unknown barcode";
+const label = (l) => l.product_name || l.label || offName(l.barcode) || (l.pending ? "Looking up…" : "Unknown barcode");
 
 function offName(barcode) {
   const o = off[barcode];
@@ -159,7 +160,7 @@ async function lookupUnknown() {
 }
 
 function hintText(l) {
-  if (l.product_name || !l.barcode) return "";
+  if (l.product_name || !l.barcode || l.pending) return "";
   const o = off[l.barcode];
   const source = o === undefined || o === null ? "looking up…"
     : o.status === "found" ? `Open Food Facts: ${offName(l.barcode)}`
@@ -183,7 +184,7 @@ function render(highlight) {
   $("lines").replaceChildren(...[...session.lines].reverse().map((l) => {
     const li = document.createElement("li");
     const zero = !(l.amount != null ? l.amount : l.count);
-    li.className = [l.key === highlight && "flash", zero && "zero"].filter(Boolean).join(" ");
+    li.className = [l.key === highlight && "flash", zero && "zero", l.pending && "pending"].filter(Boolean).join(" ");
     li.innerHTML = `<div class="grow"><div class="name"></div><div class="code"></div><div class="hint"></div></div>
       <button class="pm" aria-label="Minus one">−</button><button class="qty" aria-label="Edit quantity"></button><button class="pm" aria-label="Plus one">+</button>`;
     const name = li.querySelector(".name");
@@ -206,7 +207,10 @@ async function send(target, change, key) {
     render(key);
     lookupUnknown();
     return session.lines.find((l) => l.key === key);
-  } catch (e) { status(`Error: ${e.message}`); }
+  } catch (e) {
+    status(`Error: ${e.message}`);
+    try { session = await api(`sessions/${session.id}`); render(); } catch {}  // drop optimistic changes
+  }
 }
 
 // One package more or less. A line with an entered amount moves by one
@@ -222,19 +226,34 @@ async function step(line, delta) {
 async function scanned(barcode) {
   const key = `b:${barcode}`;
   const known = session.lines.find((l) => l.key === key);
-  const line = known ? await step(known, 1) : await send({ barcode }, { delta: 1 }, key);
+  // Show the scan at once; the server's answer replaces this line when it arrives.
+  if (known?.amount != null) {  // entered amount: the server decides (or the dialog must)
+    const line = await step(known, 1);
+    if (line) toast(`${label(line)} → ${qtyText(line)}`);
+    return;
+  }
+  if (known) {
+    known.count += 1;
+    known.pending = true;
+  } else {
+    session.lines.push({ key, barcode, product_name: null, count: 1, amount: null, pending: true });
+  }
+  render(key);
+  toast(known ? `${label(known)} → ${qtyText(known)}` : `${barcode} …`);
+  const line = await send({ barcode }, { delta: 1 }, key);
   if (line) {
     status(`${label(line)} ${barcode} → ${qtyText(line)}`);
-    toast(`${line.product_name ? "" : "? "}${label(line)} → ${qtyText(line)}`, !line.product_name);
+    toast(`${line.product_name ? "" : "? "}${label(line)} → ${qtyText(line)}`, !line.product_name, !!line.product_name);
   }
 }
 
 let toastTimer;
-function toast(text, unknown) {
+function toast(text, unknown, quiet) {
   $("toast").textContent = text;
   $("toast").classList.add("on");
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => $("toast").classList.remove("on"), 1500);
+  if (quiet) return;  // only update the text, no second flash
   const f = $("flash");
   f.classList.toggle("unknown", !!unknown);
   f.classList.remove("on"); void f.offsetWidth; f.classList.add("on");
