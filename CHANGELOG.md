@@ -27,6 +27,7 @@ a change in `X` adds features or contains breaking changes, so read it first.
 - `get_stock` returns one flat row per product and location, with product, location and unit names. Stock entries in the same location are summed and report the earliest best-before date, which makes the response much smaller. Purchase dates, notes, the best-before date of each single entry, the minimum stock amount and amounts summed over sub-products are no longer returned.
 - `create_recipe` and `add_recipe_ingredients` only accept an ingredient's product name when it matches a product exactly or nearly. A partial match such as "chicken" for "Chicken stock" returns the candidate matches instead of adding the ingredient.
 - `get_stock` returns `{total, items}` instead of a bare list, sorted by product name, and pages with `limit` and `offset`. `total` counts the matching rows before paging.
+- When Grocy rejects a request, tools return Grocy's own error message (for example "QU conversion already exists") instead of only the HTTP status.
 
 ### Removed
 

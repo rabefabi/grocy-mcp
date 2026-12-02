@@ -17,6 +17,28 @@ from .config import get_settings
 log = logging.getLogger("grocy_mcp")
 
 
+class GrocyAPIError(httpx.HTTPStatusError):
+    """An error response from Grocy; the message is Grocy's own ``error_message``."""
+
+
+def _raise_for_status(response: httpx.Response) -> None:
+    """Raise on an error response, with Grocy's ``error_message`` when it sends one."""
+    if response.is_success:
+        return
+    try:
+        body = response.json()
+    except ValueError:
+        body = None
+    detail = body.get("error_message") if isinstance(body, dict) else None
+    if not detail:
+        response.raise_for_status()
+    raise GrocyAPIError(
+        f"Grocy error {response.status_code}: {detail}",
+        request=response.request,
+        response=response,
+    )
+
+
 class GrocyClient:
     """Thin wrapper around httpx that adds Grocy auth and base URL."""
 
@@ -66,7 +88,7 @@ class GrocyClient:
     ) -> Any:
         with self._make_client() as c:
             response = c.request(method, path, params=params, json=json_body)
-            response.raise_for_status()
+            _raise_for_status(response)
             return self._parse_response(response)
 
     def get(self, path: str, params: dict | None = None) -> Any:
@@ -97,7 +119,7 @@ class GrocyClient:
             timeout=self._timeout,
         ) as c:
             response = c.put(path, content=content)
-            response.raise_for_status()
+            _raise_for_status(response)
             return self._parse_response(response)
 
     def put_multipart(self, path: str, files: dict, data: dict | None = None) -> Any:
@@ -119,7 +141,7 @@ class GrocyClient:
             timeout=self._timeout,
         ) as c:
             r = c.put(path, files=files, data=data or {})
-            r.raise_for_status()
+            _raise_for_status(r)
             return self._parse_response(r)
 
     def delete(self, path: str) -> None:
