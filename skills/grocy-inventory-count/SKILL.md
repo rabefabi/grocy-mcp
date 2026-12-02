@@ -27,7 +27,7 @@ Load the **grocy-household-profile** skill for: locations and typical best-befor
 
 ## Available MCP Tools
 
-- `get_scan_session(session_id=...)` — without an ID the last finished session. Returns per product `packages`, `counted` (in the stock unit), `opened` (the part of `counted` in an opened package), `current` (Grocy's stock in this location), `change`, `elsewhere` (stock of the product in other locations), and `issue` when `counted` is null; also `unknown_barcodes` (`barcode`, `count`, `label`) and `not_scanned` (products Grocy lists here that were not scanned). Lines the user set to 0 on the page are left out.
+- `get_scan_session(session_id=...)` — without an ID the last finished session. Returns per product `packages`, `counted` (in the stock unit), `opened` (the part of `counted` in an opened package), `current` (Grocy's stock in this location), `change`, `elsewhere` (stock of the product in other locations), and `issue` when `counted` is null; also `unknown_barcodes` (`barcode`, `count`, `label`), `unknown_names` (`name`, `count`: products without barcode the user typed that match no Grocy product) and `not_scanned` (products Grocy lists here that were not scanned). Lines the user set to 0 on the page are left out.
 - `set_stock_amount(location_name=... | location_id=..., items=[{product_id | product_name, amount, unit, opened}], scan_session_id=...)` — sets the stock of each item in this location; only this location changes. `opened` sets how much of it Grocy marks as opened. Books **nothing** if any item fails to resolve (`status: "rejected"`). With `scan_session_id` the session is deleted after booking.
 - `get_stock(location_name=...)` — current stock of a location, for counting by dictation.
 - `lookup_product_openfoodfacts(barcode=...)` — name, brand and package size (`quantity`) of an unknown barcode.
@@ -45,9 +45,10 @@ Work through everything unclear first, then put all questions into **one** numbe
 
 1. **Misreads.** The camera can turn a barcode into another one with a valid check digit. An unknown barcode that Open Food Facts does not know either, with no `label`, is often such a misread, especially when it shares its first 8 or 9 digits (the manufacturer) with a known product that is missing from the session. Don't create a product for it: ask the user to rescan the package (see Rescans).
 2. **Unknown barcodes.** `label` is the name the user typed on the page to recognise the package; it is only a hint, the barcode decides. Look each one up with `lookup_product_openfoodfacts`. Propose an existing product when it fits (`get_products(query=...)` in the household's language); a product in another form (dried vs. fresh, flour vs. whole nuts) is a new product. Not in Open Food Facts and no label: see 1.
-3. **Package sizes.** A product with `counted: null` has a barcode without package size. Take it from Open Food Facts (`quantity`) or ask, and set it on the barcode: `add_product_barcode(barcode=..., product_id=..., amount=250, unit_name="g")`. Never guess one.
-4. **Stock elsewhere.** A product with `elsewhere` may have been moved here. Ask whether it is gone there; if so, it is set to 0 there too (Step 3), or the stock counts twice.
-5. **Not scanned.** Ask whether the products in `not_scanned` are gone (count 0) or were skipped (leave them).
+3. **Unknown names.** For each of `unknown_names`, search Grocy first (`get_products(query=...)` with the main word), then Open Food Facts once (`lookup_product_openfoodfacts(query=...)`; its text search is rate-limited, so one search per name). Propose an existing product or a new one; a new product named exactly as typed makes the line resolve on its own.
+4. **Package sizes.** A product with `counted: null` has a barcode without package size. Take it from Open Food Facts (`quantity`) or ask, and set it on the barcode: `add_product_barcode(barcode=..., product_id=..., amount=250, unit_name="g")`. Never guess one.
+5. **Stock elsewhere.** A product with `elsewhere` may have been moved here. Ask whether it is gone there; if so, it is set to 0 there too (Step 3), or the stock counts twice.
+6. **Not scanned.** Ask whether the products in `not_scanned` are gone (count 0) or were skipped (leave them).
 
 Call `get_scan_session(session_id=...)` again after assigning barcodes or package sizes: the products now appear with `counted`.
 

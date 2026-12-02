@@ -52,10 +52,14 @@ def summarize(client: GrocyClient, session: dict[str, Any]) -> dict[str, Any]:
 
     lines: dict[int, dict[str, Any]] = {}
     unknown: list[dict[str, Any]] = []
+    unknown_names: list[dict[str, Any]] = []
     for item in scan_sessions.resolve_lines(client, session):
         if not (item["amount"] if item["amount"] is not None else item["count"]):
             continue  # set to 0 on the page: left out, like a product not scanned
         pid = item["product_id"]
+        if pid is None and item["name"]:
+            unknown_names.append({"name": item["name"], "count": item["count"]})
+            continue
         if pid is None:
             unknown.append(
                 {"barcode": item["barcode"], "count": item["count"], "label": item["label"]}
@@ -119,6 +123,7 @@ def summarize(client: GrocyClient, session: dict[str, Any]) -> dict[str, Any]:
         "closed_at": session.get("closed_at"),
         "products": sorted(lines.values(), key=lambda l: (l["product_name"] or "").casefold()),
         "unknown_barcodes": unknown,
+        "unknown_names": unknown_names,
         "not_scanned": not_scanned,
     }
 
@@ -158,7 +163,11 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             package size is unknown; elsewhere lists the product's stock in
             other locations: if the user moved it here, set it to 0 there
             too, or the stock counts twice), unknown_barcodes ({barcode,
-            count, label: the user's name hint, may be empty}), not_scanned
+            count, label: the user's name hint, may be empty}),
+            unknown_names ({name, count}: products without barcode the user
+            typed that match no Grocy product: resolve like unknown
+            barcodes, with lookup_product_openfoodfacts(query=...); once a
+            product has exactly that name, the line resolves to it), not_scanned
             (products Grocy lists in the location that were not scanned:
             gone, or skipped? Ask the user). Lines the user set to 0 on the
             page are left out.

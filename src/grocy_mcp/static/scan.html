@@ -76,7 +76,7 @@
     <button>Add</button>
   </form>
   <form id="byName" class="row">
-    <input id="productName" class="grow" list="products" autocomplete="off" placeholder="Product without barcode">
+    <input id="productName" class="grow" list="products" autocomplete="off" placeholder="Product without barcode (any name)">
     <button>Add</button>
   </form>
   <datalist id="products"></datalist>
@@ -136,8 +136,10 @@ async function api(path, body) {
 
 const fmt = (n) => Number(n).toLocaleString(undefined, { maximumFractionDigits: 2 });
 const parse = (s) => Number(String(s).trim().replace(",", "."));
-const ident = (l) => (l.barcode ? { barcode: l.barcode } : { product_id: l.product_id });
-const label = (l) => l.product_name || l.label || offName(l.barcode) || (l.pending ? "Looking up…" : "Unknown barcode");
+// The line's key decides how the server finds it again (a typed name keeps its name).
+const ident = (l) => (l.key.startsWith("b:") ? { barcode: l.barcode }
+  : l.key.startsWith("n:") ? { name: l.name } : { product_id: Number(l.key.slice(2)) });
+const label = (l) => l.product_name || l.name || l.label || offName(l.barcode) || (l.pending ? "Looking up…" : "Unknown barcode");
 
 function offName(barcode) {
   const o = off[barcode];
@@ -160,7 +162,9 @@ async function lookupUnknown() {
 }
 
 function hintText(l) {
-  if (l.product_name || !l.barcode || l.pending) return "";
+  if (l.product_name || l.pending) return "";
+  if (l.name) return "Not in Grocy yet · your assistant will sort it out";
+  if (!l.barcode) return "";
   const o = off[l.barcode];
   const source = o === undefined || o === null ? "looking up…"
     : o.status === "found" ? `Open Food Facts: ${offName(l.barcode)}`
@@ -404,13 +408,15 @@ $("manual").onsubmit = (ev) => {
 
 $("byName").onsubmit = async (ev) => {
   ev.preventDefault();
-  const name = $("productName").value.trim().toLowerCase();
-  const product = products.find((p) => (p.name || "").toLowerCase() === name);
-  if (!product) { status("Pick a product from the list"); return; }
+  const typed = $("productName").value.trim().replace(/\s+/g, " ");
+  if (!typed) return;
   $("productName").value = "";
-  const key = `p:${product.id}`;
+  // A Grocy product if the name matches one, otherwise a line with the typed name.
+  const product = products.find((p) => (p.name || "").toLowerCase() === typed.toLowerCase());
+  const key = product ? `p:${product.id}` : `n:${typed.toLowerCase()}`;
+  const target = product ? { product_id: product.id } : { name: typed };
   const known = session.lines.find((l) => l.key === key);
-  const line = known ? await step(known, 1) : await send({ product_id: product.id }, { delta: 1 }, key);
+  const line = known ? await step(known, 1) : await send(target, { delta: 1 }, key);
   if (line) openQty(line);
 };
 

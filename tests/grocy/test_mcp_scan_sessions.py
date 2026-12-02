@@ -149,6 +149,19 @@ class TestScanSessions:
             assert (lines[jar]["counted"], lines[jar].get("entered_amount"), lines[jar]["barcodes"]) == (350.0, True, [])
             assert summary["unknown_barcodes"] == []
 
+            # A typed name without product is reported for the assistant to resolve,
+            # and resolves on its own once a product carries that name.
+            sid2 = (await _post(scan_api, "sessions", {"location_id": int(counted["id"])}))["id"]
+            typed = name_factory("Vanilla Mill")
+            page = await _post(scan_api, f"sessions/{sid2}/lines", {"name": f" {typed} ", "delta": 1})
+            assert [(l["key"], l["name"], l["product_name"]) for l in page["lines"]] == [(f"n:{typed.lower()}", typed, None)]
+            await _post(scan_api, f"sessions/{sid2}/close", {})
+            summary = await call_tool("get_scan_session", session_id=sid2)
+            assert summary["unknown_names"] == [{"name": typed, "count": 1}]
+            product_ids.append(int(create_product_api(typed)["id"]))
+            summary = await call_tool("get_scan_session", session_id=sid2)
+            assert summary["unknown_names"] == [] and [p["product_name"] for p in summary["products"]] == [typed]
+
             names = {p["name"] for p in (await scan_api.get("products")).json()}
             assert {flour_name, jar_name} <= names
         finally:
