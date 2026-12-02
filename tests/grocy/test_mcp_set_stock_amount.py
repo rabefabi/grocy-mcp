@@ -169,3 +169,29 @@ class TestOpened:
         finally:
             if product_id is not None:
                 api_delete(f"/api/objects/products/{product_id}")
+
+    @pytest.mark.asyncio
+    async def test_books_amount_when_product_cannot_be_opened(
+        self, call_tool, api_get, api_delete, create_product_api, name_factory, two_locations, client
+    ):
+        counted, _ = two_locations
+        loc = int(counted["id"])
+        ids = []
+        try:
+            closed_only = int(create_product_api(name_factory("no-open"))["id"])
+            ids.append(closed_only)
+            client.put(f"/api/objects/products/{closed_only}", json={"disable_open": 1}).raise_for_status()
+            other = int(create_product_api(name_factory("after-no-open"))["id"])
+            ids.append(other)
+            result = await call_tool(
+                "set_stock_amount", location_id=loc,
+                items=[{"product_id": closed_only, "amount": 2, "opened": 0.5},
+                       {"product_id": other, "amount": 1}],
+            )
+            assert result["status"] == "booked", result
+            assert "note" in result["items"][0]
+            assert _amounts(api_get, closed_only) == {loc: 2.0}
+            assert _amounts(api_get, other) == {loc: 1.0}
+        finally:
+            for pid in ids:
+                api_delete(f"/api/objects/products/{pid}")

@@ -69,7 +69,7 @@ Show what will be booked: per product counted vs. current, in the stock unit ("C
 2. Book all products of this location in **one** call, passing `counted` as `amount` and `opened` as `opened`: `set_stock_amount(location_id=..., items=[...], scan_session_id=...)`. It deletes the session, so everything confirmed goes into this call.
 3. Book moved stock in its old location separately: `set_stock_amount(location_name=<old>, items=[{product_id, amount: 0}])`.
 
-An item with a `note` was booked, but its opened mark was left alone (opening would move it to its consume location). `status: "partial"` means Grocy failed mid-way: name the `not_booked` items and book only those again.
+An item with a `note` was booked, but its opened mark was left alone (opening would move it to its consume location, or opening is disabled for the product in Grocy). Mention it only if it matters to the user. `status: "partial"` means Grocy failed mid-way: name the `not_booked` items and book only those again.
 
 ## Rescans
 

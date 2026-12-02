@@ -182,6 +182,8 @@ def _set_opened(
     missing = round(opened - now, 6)
     if missing < _EPS:
         return None
+    if int(product.get("disable_open") or 0):
+        return "opened not marked: opening is disabled for this product in Grocy"
     if int(product.get("move_on_open") or 0) and consume_loc and int(consume_loc) != loc_id:
         return (
             "opened not marked: the product moves to its consume location when "
@@ -725,9 +727,6 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
                         f"/api/stock/products/{pid}/consume",
                         {"amount": -change, "location_id": loc_id},
                     )
-                note = None
-                if p["opened"] is not None:
-                    note = _set_opened(client, product, loc_id, p["opened"])
             except Exception as e:
                 log.error("Failed to set stock of product %s: %s", pid, e)
                 return {
@@ -737,6 +736,14 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
                     "items": booked,
                     "not_booked": list(range(i, len(plans) + 1)),
                 }
+            # The amount is booked; a failing opened mark only gets a note.
+            note = None
+            if p["opened"] is not None:
+                try:
+                    note = _set_opened(client, product, loc_id, p["opened"])
+                except Exception as e:
+                    log.error("Failed to mark product %s as opened: %s", pid, e)
+                    note = f"opened not marked: {e}"
             booked.append(
                 {
                     "item": i,
