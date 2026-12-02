@@ -60,6 +60,7 @@ Tools that change data accept a product name (also a parent product) only when i
 ### Lookups
 
 - `get_master_data()` — list storage locations, quantity units and product groups with their IDs, in one call
+- `create_location(name=..., description=..., is_freezer=...)`, `create_product_group(name=..., description=...)` — add a location or product group the user agreed on; an existing one with the same name (ignoring case) is returned as `status: "exists"` instead of a duplicate
 
 ## Workflow: Create a New Product
 

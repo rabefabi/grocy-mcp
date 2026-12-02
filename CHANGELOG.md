@@ -9,6 +9,7 @@ a change in `X` adds features or contains breaking changes, so read it first.
 
 ### Added
 
+- `create_location` and `create_product_group` add a storage location or product group; a name that exists already (trimmed, ignoring case) returns the existing entry as `status: "exists"`.
 - `delete_quantity_unit_conversion` deletes a unit conversion and its inverse, units and product by name or ID; when none matches, the error lists the existing conversions.
 - New skill `grocy-inventory-count`: counting a location by dictation or with the scanner page, including misread barcodes, rescans, package sizes, moved stock and opened packages. `grocy-inventory-management` points to it.
 - `add_product_barcode` on a barcode the product already has sets its package size (`amount`, `unit_name`) or `note` and returns `status: "updated"`. Before, it changed nothing.
@@ -41,6 +42,7 @@ a change in `X` adds features or contains breaking changes, so read it first.
 
 ### Changed
 
+- `get_master_data` returns only the documented fields (locations: `id`, `name`, `description`, `is_freezer`; quantity units: `id`, `name`, `name_plural`, `description`; product groups: `id`, `name`, `description`).
 - Open Food Facts lookups are cached per barcode (shared by `lookup_product_openfoodfacts` and the scanner page; failures for 5 minutes), are not retried on HTTP 429, and send a User-Agent naming grocy-mcp.
 - The product management skill says how detailed to track: packaged goods in their container unit with one conversion to g or ml, loose produce in pieces with a kg conversion, no extra units such as slices, and no guessed package sizes. It decides between one product with several barcodes, a parent with children (only when a recipe asks for a specific variety) and separate products, and shows how to merge a duplicate. The receipt import, recipe import and household profile skills follow it.
 - **Breaking:** the standalone Docker setup puts Caddy in front of the MCP server, with TLS, a bearer token and a restriction to private networks. Set `MCP_BEARER_TOKEN` in `.env` before updating, and point clients at `https://<host>:8443/mcp` with the token; port 8001 is no longer published.

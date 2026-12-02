@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from ..utils.annotations import READ_ONLY
+from ..utils.annotations import READ_ONLY, WRITE
 from ..utils.barcodes import find_barcode, shape_barcode
 from ..utils.shape import names_by_id, shape_response
 
@@ -36,6 +36,12 @@ _PRODUCT_KEEP = {
 
 
 _CONVERSION_KEEP = {"id", "product_id", "from_qu_id", "to_qu_id", "factor"}
+
+_MASTER_DATA_KEEP = {
+    "locations": {"id", "name", "description", "is_freezer"},
+    "quantity_units": {"id", "name", "name_plural", "description"},
+    "product_groups": {"id", "name", "description"},
+}
 
 
 def _add_names(
@@ -183,6 +189,64 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             description.
         """
         return {
-            kind: client.get(f"/api/objects/{kind}")
-            for kind in ("locations", "quantity_units", "product_groups")
+            kind: shape_response(client.get(f"/api/objects/{kind}"), keep)
+            for kind, keep in _MASTER_DATA_KEEP.items()
         }
+
+    def _create_named(kind: str, name: str, fields: dict[str, Any]) -> dict[str, Any]:
+        clean = " ".join(name.split())
+        if not clean:
+            return {"status": "error", "error": "name must not be empty"}
+        existing = next(
+            (
+                row
+                for row in client.get(f"/api/objects/{kind}")
+                if " ".join((row.get("name") or "").split()).casefold() == clean.casefold()
+            ),
+            None,
+        )
+        if existing is not None:
+            return {"status": "exists", "id": int(existing["id"]), "name": existing["name"]}
+        created = client.post(f"/api/objects/{kind}", {"name": clean, **fields})
+        return {"status": "success", "id": int(created["created_object_id"]), "name": clean}
+
+    @mcp.tool(annotations=WRITE.model_copy(update={"idempotentHint": True}))
+    def create_location(
+        name: str, description: str = "", is_freezer: bool = False
+    ) -> dict[str, Any]:
+        """
+        Create a storage location, unless one with this name exists.
+
+        Use it when no existing location fits a product, after the user
+        agreed on the new location.
+
+        Args:
+            name: Location name; compared trimmed and ignoring case
+            description: Optional description
+            is_freezer: True for a freezer (Grocy then uses the freezing
+                best-before days for stock moved there)
+
+        Returns:
+            status "success" with id and name of the new location, status
+            "exists" with the existing one's id and name, or status "error".
+        """
+        return _create_named(
+            "locations",
+            name,
+            {"description": description, "is_freezer": 1 if is_freezer else 0},
+        )
+
+    @mcp.tool(annotations=WRITE.model_copy(update={"idempotentHint": True}))
+    def create_product_group(name: str, description: str = "") -> dict[str, Any]:
+        """
+        Create a product group, unless one with this name exists.
+
+        Args:
+            name: Group name; compared trimmed and ignoring case
+            description: Optional description
+
+        Returns:
+            status "success" with id and name of the new group, status
+            "exists" with the existing one's id and name, or status "error".
+        """
+        return _create_named("product_groups", name, {"description": description})
