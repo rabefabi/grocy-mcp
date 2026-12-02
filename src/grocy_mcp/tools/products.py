@@ -22,6 +22,7 @@ from ..utils.resolve import (
     resolve_object,
 )
 from ..utils.shape import names_by_id
+from ..utils.stores import find_store
 from .lookups import shape_product
 
 if TYPE_CHECKING:
@@ -639,10 +640,11 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         amount: float | None = None,
         unit_name: str = "",
         note: str = "",
+        store_name: str | None = None,
     ) -> dict[str, Any]:
         """
-        Attach a barcode to a product, or set the package size or note of
-        a barcode the product already has.
+        Attach a barcode to a product, or set the package size, note or
+        store of a barcode the product already has.
 
         One product can carry many barcodes: when the variety does not matter
         to the household, give each variety its own barcode on one product
@@ -664,6 +666,8 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             unit_name: Unit of amount; defaults to the product's stock unit
             note: Brand or variety. Grocy copies it onto stock entries booked
                 with this barcode.
+            store_name: Store (Grocy shopping location) the barcode belongs
+                to; it must exist already. "" clears it, omitted leaves it.
 
         Returns:
             status "success" with the new barcode (id, barcode, amount, qu_id,
@@ -694,6 +698,19 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             return {"status": "error", **resolution_error(resolved_unit)}
         qu_id = int(resolved_unit["id"] or product["qu_id_stock"])
 
+        stores = client.get("/api/objects/shopping_locations")
+        store_names = names_by_id(stores)
+        store_id: int | None = None
+        if store_name:
+            store = find_store(client, store_name)
+            if store is None:
+                return {
+                    "status": "error",
+                    "error": f"Store '{store_name.strip()}' not found",
+                    "suggestions": sorted(str(s["name"]) for s in stores),
+                }
+            store_id = int(store["id"])
+
         existing = find_barcode(client, code)
         if existing is not None:
             owner_id = int(existing["product_id"])
@@ -707,6 +724,8 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
                     changes.update(amount=amount, qu_id=qu_id)
                 if note and note != existing.get("note"):
                     changes["note"] = note
+                if store_name is not None and existing.get("shopping_location_id") != store_id:
+                    changes["shopping_location_id"] = store_id
                 if changes:
                     try:
                         client.put(f"/api/objects/product_barcodes/{int(existing['id'])}", changes)
@@ -717,14 +736,14 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
                         "status": "updated",
                         "product_id": owner_id,
                         "product_name": product["name"],
-                        "barcode": shape_barcode({**existing, **changes}, unit_names),
+                        "barcode": shape_barcode({**existing, **changes}, unit_names, store_names),
                     }
                 return {
                     "status": "unchanged",
                     "message": f"Product '{product['name']}' already has barcode '{existing['barcode']}'",
                     "product_id": owner_id,
                     "product_name": product["name"],
-                    "barcode": shape_barcode(existing, unit_names),
+                    "barcode": shape_barcode(existing, unit_names, store_names),
                 }
             owner = client.get(f"/api/objects/products/{owner_id}")
             return {
@@ -746,6 +765,8 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             payload["amount"] = amount
         if note:
             payload["note"] = note
+        if store_id is not None:
+            payload["shopping_location_id"] = store_id
         try:
             created = client.post("/api/objects/product_barcodes", payload)
         except Exception as exc:
@@ -756,7 +777,7 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             "status": "success",
             "product_id": int(product["id"]),
             "product_name": product["name"],
-            "barcode": shape_barcode(row, unit_names),
+            "barcode": shape_barcode(row, unit_names, store_names),
         }
 
     @mcp.tool(annotations=DESTRUCTIVE)

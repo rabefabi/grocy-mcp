@@ -167,9 +167,10 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
                 ]
         if details or barcode:
             barcodes = client.get("/api/objects/product_barcodes")
+            store_names = names_by_id(client.get("/api/objects/shopping_locations"))
             for product in shaped:
                 product["barcodes"] = [
-                    shape_barcode(b, unit_names)
+                    shape_barcode(b, unit_names, store_names)
                     for b in barcodes
                     if b.get("product_id") == product["id"]
                 ]

@@ -9,6 +9,7 @@ a change in `X` adds features or contains breaking changes, so read it first.
 
 ### Added
 
+- `add_product_barcode` takes `store_name`: sets the store of a new or existing barcode, `""` clears it. Barcodes in `get_products` and `add_product_barcode` results carry `store_id` and `store_name`.
 - `create_location` and `create_product_group` add a storage location or product group; a name that exists already (trimmed, ignoring case) returns the existing entry as `status: "exists"`.
 - `delete_quantity_unit_conversion` deletes a unit conversion and its inverse, units and product by name or ID; when none matches, the error lists the existing conversions.
 - New skill `grocy-inventory-count`: counting a location by dictation or with the scanner page, including misread barcodes, rescans, package sizes, moved stock and opened packages. `grocy-inventory-management` points to it.
