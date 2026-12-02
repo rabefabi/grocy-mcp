@@ -12,8 +12,9 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from ..utils.annotations import DESTRUCTIVE, READ_ONLY, WRITE
-from ..utils.resolve import resolution_error, resolve_object
+from ..utils.resolve import resolution_error, resolve_by_name
 from ..utils.shape import names_by_id, shape_response
+from .recipes import resolve_recipe
 
 _MEAL_PLAN_KEEP = {
     "id",
@@ -21,7 +22,8 @@ _MEAL_PLAN_KEEP = {
     "recipe_id",
     "product_id",
     "type",
-    "recipe_servings",   # actual Grocy API field name (not "servings")
+    "recipe_servings",
+    "section_id",
     "note",
 }
 
@@ -46,10 +48,12 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             to_date: End date (YYYY-MM-DD format). Defaults to today
 
         Returns:
-            List of meal plan entries with id, day, type, recipe_id,
-            recipe_name, recipe_servings, product_id, product_name, and note.
-            recipe_name and product_name are null when the entry has no
-            recipe or product.
+            List of meal plan entries with id, day, type ("recipe",
+            "product" or "note"), recipe_id, recipe_name, recipe_servings,
+            product_id, product_name, section_id, section_name (the meal
+            type, e.g. "Dinner") and note. recipe_name, product_name and
+            section_name are null when the entry has no recipe, product or
+            section.
         """
         if not from_date:
             from_date = datetime.now().strftime("%Y-%m-%d")
@@ -67,9 +71,11 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             return shaped
         recipe_names = names_by_id(client.get("/api/objects/recipes"))
         product_names = names_by_id(client.get("/api/objects/products"))
+        section_names = names_by_id(client.get("/api/objects/meal_plan_sections"))
         for entry in shaped:
             entry["recipe_name"] = recipe_names.get(entry.get("recipe_id"))
             entry["product_name"] = product_names.get(entry.get("product_id"))
+            entry["section_name"] = section_names.get(entry.get("section_id"))
         return shaped
 
     @mcp.tool(annotations=WRITE)
@@ -77,47 +83,73 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         recipe_name: str = "",
         recipe_id: int | None = None,
         date: str = "",
-        meal_type: str = "dinner",
+        meal_type: str = "",
+        servings: float | None = None,
     ) -> dict[str, Any]:
         """
-        Add a recipe to the meal plan for a specific date and meal type.
+        Add a recipe to the meal plan for a specific date.
 
         Args:
             recipe_name: Recipe name (resolved to ID if provided)
             recipe_id: Recipe ID; if given with recipe_name, both must name
                        the same recipe
-            date: Date for this meal (YYYY-MM-DD format)
-            meal_type: Meal type (e.g., "breakfast", "lunch", "dinner", "snack")
+            date: Date for this meal (YYYY-MM-DD format). Defaults to today
+            meal_type: Name of a meal plan section configured in Grocy
+                       (e.g. "Breakfast", "Dinner"). Leave empty for no
+                       section. An unknown name is an error that lists the
+                       available sections.
+            servings: Servings to plan; defaults to the recipe's base servings
 
         Returns:
-            Confirmation of the meal plan entry created
-
-        Note:
-            Grocy 4.6+ does not support per-entry servings. Recipe's default
-            servings are used.
+            status and result (with created_object_id), or status "error"
+            with error, matches and suggestion (plus available_sections for
+            an unknown meal_type)
         """
-        # Use today's date if not provided
         if not date:
             date = datetime.now().strftime("%Y-%m-%d")
 
-        resolved_recipe = resolve_object(
-            client,
-            "recipes",
-            recipe_name,
-            recipe_id,
-            entity_label="recipe",
-            required=True,
-        )
+        resolved_recipe = resolve_recipe(client, recipe_id, recipe_name)
         if not resolved_recipe["ok"]:
-            return resolution_error(resolved_recipe)
+            return {"status": "error", **resolution_error(resolved_recipe)}
         recipe_id = int(resolved_recipe["id"])
 
-        # Note: Grocy 4.6+ does not support 'servings' in meal_plan table
-        # The servings parameter is accepted but not stored
+        section_id = -1  # Grocy's built-in "no section"
+        if meal_type:
+            sections = [
+                s
+                for s in client.get("/api/objects/meal_plan_sections")
+                if s.get("name")
+            ]
+            resolved_section = resolve_by_name(
+                sections,
+                meal_type,
+                entity_label="meal plan section",
+                reject_low_confidence=True,
+            )
+            if not resolved_section["ok"]:
+                return {
+                    "status": "error",
+                    **resolution_error(resolved_section),
+                    "available_sections": [s["name"] for s in sections],
+                    "suggestion": (
+                        "Use one of available_sections, leave meal_type empty, "
+                        "or create the section in Grocy first"
+                    ),
+                }
+            section_id = int(resolved_section["id"])
+
+        if servings is None:
+            recipe = client.get(f"/api/objects/recipes/{recipe_id}")
+            servings = int(recipe.get("base_servings") or 1)
+        if servings <= 0:
+            return {"status": "error", "error": "servings must be greater than 0"}
+
         body = {
+            "type": "recipe",
             "recipe_id": recipe_id,
+            "recipe_servings": servings,
             "day": date,
-            "type": meal_type,
+            "section_id": section_id,
         }
 
         try:

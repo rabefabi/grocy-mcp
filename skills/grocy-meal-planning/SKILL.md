@@ -14,7 +14,7 @@ description: >
 
 # Meal Planning
 
-Help the user plan what to cook and when. Grocy's meal planning is manual — each recipe must be selected individually, and entries use the recipe's base servings.
+Help the user plan what to cook and when. Grocy's meal planning is manual — each recipe must be selected individually.
 
 ## Before You Start
 
@@ -23,19 +23,19 @@ Load the **grocy-household-profile** skill for: dietary settings and any custom 
 ## Grocy Specifics
 
 1. **No auto-plan**: Grocy doesn't have automatic meal planning. The user must select each recipe manually.
-2. **No per-entry servings**: Meal plan entries use the recipe's base servings. If the user wants to scale, they need to adjust the recipe or plan multiple entries.
-3. **Meal types**: Grocy uses `type` (not `meal_type`) to categorize meals (breakfast, lunch, dinner, etc.).
+2. **Servings per entry**: each entry has its own servings (`servings` when creating, `recipe_servings` when reading); without `servings` the recipe's base servings are used.
+3. **Meal types are sections**: breakfast, lunch, dinner etc. are meal plan sections the user configures in Grocy. `meal_type` takes a section name; an entry without one has no section. The entry's `type` is something else: whether it plans a recipe, a product or a note.
 
 ## Available MCP Tools
 
 ### Meal Plan Queries
 
-- `get_meal_plan(from_date=..., to_date=...)` — get meal plan entries for a date range. Each entry carries `day`, `type`, `recipe_id` with `recipe_name`, and `product_id` with `product_name`, so one call tells you what is planned.
+- `get_meal_plan(from_date=..., to_date=...)` — get meal plan entries for a date range. Each entry carries `day`, `type` (`recipe`, `product` or `note`), `recipe_id` with `recipe_name`, `recipe_servings`, `product_id` with `product_name`, and `section_id` with `section_name` (the meal type), so one call tells you what is planned.
 
 ### Meal Plan Operations
 
-- `create_meal_plan_entry(recipe_id=..., recipe_name=..., date=..., type=...)` — add a recipe to the meal plan. Date format: "YYYY-MM-DD". Type is optional (e.g., "breakfast", "lunch", "dinner").
-- `delete_meal_plan_entry(entry_id=...)` — remove a meal plan entry. **Get entry_id from `get_meal_plan()` response.**
+- `create_meal_plan_entry(recipe_id=..., recipe_name=..., date=..., meal_type=..., servings=...)` — add a recipe to the meal plan. Date format: "YYYY-MM-DD". `meal_type` is optional and must name a section configured in Grocy; an unknown name returns an error with `available_sections`. `servings` defaults to the recipe's base servings.
+- `delete_meal_plan_entry(meal_plan_id=...)` — remove a meal plan entry. **Get the ID from the `get_meal_plan()` response.**
 
 ### After Cooking
 
@@ -77,7 +77,7 @@ For empty days, offer suggestions: "Wednesday has no meals planned. Want me to s
 
 ```
 User: "Plan Pasta Carbonara for Monday dinner"
-Agent: create_meal_plan_entry(recipe_name="Pasta Carbonara", date="2024-04-15", type="dinner")
+Agent: create_meal_plan_entry(recipe_name="Pasta Carbonara", date="2024-04-15", meal_type="Dinner")
 ```
 
 ### Multiple Meals
@@ -94,9 +94,9 @@ Agent:
 
 ```
 User: "Add Pasta Carbonara to Monday"
-Agent: "Which meal? Breakfast, lunch, or dinner?"
+Agent: "Which meal? Breakfast, lunch, or dinner?"   (offer the section names Grocy has)
 User: "Dinner"
-Agent: create_meal_plan_entry(recipe_name="Pasta Carbonara", date="2024-04-15", type="dinner")
+Agent: create_meal_plan_entry(recipe_name="Pasta Carbonara", date="2024-04-15", meal_type="Dinner")
 ```
 
 ## Workflow: Recipe Was Cooked
@@ -116,10 +116,10 @@ Ask for the servings if the user doesn't say; the meal plan entry's servings are
 User: "Remove Tuesday's dinner"
 Agent:
   1. get_meal_plan(from_date="2024-04-16", to_date="2024-04-16")
-  2. Find dinner entry, get entry_id
+  2. Find the entry with section_name "Dinner", take its id
   3. "I found 'Chicken Stir Fry' planned for Tuesday dinner. Remove it?"
   4. User confirms
-  5. delete_meal_plan_entry(entry_id=123)
+  5. delete_meal_plan_entry(meal_plan_id=123)
 ```
 
 ### Swap Meals
@@ -128,7 +128,7 @@ Agent:
 User: "Move Monday's dinner to Wednesday"
 Agent:
   1. Get Monday's dinner entry
-  2. Delete it: delete_meal_plan_entry(entry_id=...)
+  2. Delete it: delete_meal_plan_entry(meal_plan_id=...)
   3. Create new entry: create_meal_plan_entry(..., date="Wednesday")
 ```
 
@@ -138,16 +138,9 @@ Grocy doesn't have an "update" endpoint for meal plans. To reschedule:
 1. Delete the old entry
 2. Create a new entry with the new date
 
-## Servings Limitation
+## Servings
 
-**Grocy 4.6+ does not support per-entry servings in meal plans.** Each entry uses the recipe's base servings.
-
-If the user asks to plan for different servings:
-1. Acknowledge the limitation: "Grocy meal plans use each recipe's base servings."
-2. Suggest alternatives:
-   - "You could plan the recipe twice for double portions."
-   - "You could adjust the recipe's base servings in Grocy."
-   - "I'll note the desired servings, but the actual calculation uses the recipe default."
+Pass the servings the user wants: "2 portions of the curry on Friday" → `create_meal_plan_entry(recipe_name="Chicken Curry", date="...", servings=2)`. Grocy scales the ingredients of that entry (and the shopping list built from the plan) to these servings. Without `servings` the recipe's base servings are used.
 
 ## Suggested Workflow: Weekly Planning
 
@@ -169,8 +162,8 @@ A typical weekly planning session:
 |--------------|---------------|
 | "What's for dinner?" | `get_meal_plan(from_date=today, to_date=today)` |
 | "Show this week's plan" | `get_meal_plan(from_date=..., to_date=...)` |
-| "Plan dinner for Monday" | `create_meal_plan_entry(date="Monday", type="dinner", ...)` |
-| "Remove Tuesday lunch" | Find entry → `delete_meal_plan_entry(entry_id=...)` |
+| "Plan dinner for Monday" | `create_meal_plan_entry(date="2024-04-15", meal_type="Dinner", ...)` |
+| "Remove Tuesday lunch" | Find entry → `delete_meal_plan_entry(meal_plan_id=...)` |
 | "Plan meals for the week" | Interactive workflow: suggest → confirm → create |
 | "We cooked [recipe]" | `consume_recipe(recipe_name="...", servings=...)` |
 
