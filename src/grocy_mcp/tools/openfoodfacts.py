@@ -104,11 +104,19 @@ def _make_request_with_retry(
     return None, f"error: {error_msg}"
 
 
-def lookup_barcode(barcode: str) -> dict[str, Any]:
-    """Look up a product by its barcode in Open Food Facts, cached (see module doc)."""
+def cached_barcode(barcode: str) -> dict[str, Any] | None:
+    """The cached answer for a barcode, None if it was not looked up (lately)."""
     cached = _barcode_cache.get(barcode)
     if cached and (cached[1] is None or cached[1] > time.monotonic()):
         return cached[0]
+    return None
+
+
+def lookup_barcode(barcode: str) -> dict[str, Any]:
+    """Look up a product by its barcode in Open Food Facts, cached (see module doc)."""
+    cached = cached_barcode(barcode)
+    if cached is not None:
+        return cached
     answer = _lookup_barcode_uncached(barcode)
     stays = answer.get("status") in ("found", "not_found", "invalid_barcode")
     _barcode_cache[barcode] = (answer, None if stays else time.monotonic() + FAILURE_TTL)

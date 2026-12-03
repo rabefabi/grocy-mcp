@@ -57,6 +57,8 @@
   .about { color: var(--muted); font-size: .8rem; text-align: center; margin-top: 32px; }
   .about a { color: inherit; }
   #moveRow { margin-top: 8px; }
+  #listStart { margin-top: 24px; }
+  body:not(.list) li .rm, body.list #changeBtn { display: none; }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -82,6 +84,10 @@
     </ol>
     <p>The camera needs Chrome on Android; elsewhere, type the barcode digits.</p>
   </details>
+  <div id="listStart">
+    <p>Just want to ask your assistant about a few products? Scan them into the scan list: no location, nothing is counted or booked.</p>
+    <button id="listBtn">Open scan list</button>
+  </div>
 </section>
 
 <section id="scan" hidden>
@@ -113,7 +119,11 @@
 <p class="about">grocy-mcp __VERSION__ · <a href="https://github.com/rabefabi/grocy-mcp#scanner-page" target="_blank" rel="noopener">Help &amp; source</a></p>
 
 <footer id="footer" hidden>
-  <div class="row"><button id="doneBtn" class="primary grow">Done</button></div>
+  <div class="row">
+    <button id="doneBtn" class="primary grow">Done</button>
+    <button id="newListBtn" class="grow" hidden>New list</button>
+    <button id="leaveBtn" class="primary grow" hidden>Close</button>
+  </div>
 </footer>
 
 <dialog id="qty">
@@ -144,9 +154,11 @@
 </dialog>
 
 <script>
+// The one place that knows where the API lives: next to the page, relative to
+// its path (/scan -> /scan/api/), so a path prefix in front of /scan needs no change.
 const base = location.pathname.replace(/\/?$/, "/") + "api/";
 const $ = (id) => document.getElementById(id);
-let session = null, detector = null, stream = null, pausedUntil = 0, products = [], editing = null;
+let session = null, listMode = false, detector = null, stream = null, pausedUntil = 0, products = [], editing = null;
 const off = {};  // barcode -> Open Food Facts hint, fetched once per barcode
 
 async function api(path, body) {
@@ -192,11 +204,11 @@ function hintText(l) {
   const o = off[l.barcode];
   const source = o === undefined || o === null ? "looking up…"
     : o.status === "found" ? `Open Food Facts: ${offName(l.barcode)}`
-    : o.status === "unavailable" ? "Open Food Facts unreachable: tap to name it"
-    : "not in Open Food Facts: tap to name it";
+    : o.status === "unavailable" ? `Open Food Facts unreachable${listMode ? "" : ": tap to name it"}`
+    : `not in Open Food Facts${listMode ? "" : ": tap to name it"}`;
   return `Not in Grocy · ${source}`;
 }
-const qtyText = (l) => (l.amount != null ? `${fmt(l.amount)} ${l.unit_name || ""}`.trim()
+const qtyText = (l) => (listMode ? fmt(l.count) : l.amount != null ? `${fmt(l.amount)} ${l.unit_name || ""}`.trim()
   : !l.per_package && l.unit_name ? `${fmt(l.count)} ?` : fmt(l.count));  // ?: tap to enter the amount
 
 function status(text) { $("status").textContent = text; }
@@ -204,27 +216,31 @@ function status(text) { $("status").textContent = text; }
 function show(name) {
   for (const id of ["start", "scan", "done"]) $(id).hidden = id !== name;
   $("footer").hidden = name !== "scan";
+  document.body.classList.toggle("list", listMode && name === "scan");
+  $("doneBtn").hidden = listMode;
+  $("newListBtn").hidden = $("leaveBtn").hidden = !listMode;
 }
 
 function render(highlight) {
-  $("locName").textContent = session.location_name;
+  $("locName").textContent = listMode ? "Scan list" : session.location_name;
   $("total").textContent = session.lines.length ? `${session.lines.length} products` : "";
   $("lines").replaceChildren(...[...session.lines].reverse().map((l) => {
     const li = document.createElement("li");
     const zero = !(l.amount != null ? l.amount : l.count);
     li.className = [l.key === highlight && "flash", zero && "zero", l.pending && "pending"].filter(Boolean).join(" ");
     li.innerHTML = `<div class="grow"><div class="name"></div><div class="code"></div><div class="hint"></div></div>
-      <button class="pm" aria-label="Minus one">−</button><button class="qty" aria-label="Edit quantity"></button><button class="pm" aria-label="Plus one">+</button>`;
+      <button class="pm" aria-label="Minus one">−</button><button class="qty" aria-label="Edit quantity"></button><button class="pm" aria-label="Plus one">+</button><button class="pm rm" aria-label="Remove">✕</button>`;
     const name = li.querySelector(".name");
     name.textContent = label(l);
     name.classList.toggle("unknown", !l.product_name);
     li.querySelector(".code").textContent = l.barcode || "no barcode";
     li.querySelector(".hint").textContent = hintText(l);
     li.querySelector(".qty").textContent = qtyText(l);
-    const [minus, qty, plus] = li.querySelectorAll("button");
+    const [minus, qty, plus, rm] = li.querySelectorAll("button");
     minus.onclick = () => step(l, -1);
     plus.onclick = () => step(l, 1);
-    qty.onclick = () => openQty(l);
+    qty.onclick = () => listMode || openQty(l);  // the scan list only counts scans
+    rm.onclick = () => send(ident(l), { remove: true }, l.key);
     return li;
   }));
 }
@@ -404,6 +420,7 @@ async function detectLoop() {
 
 async function begin(s) {
   session = s;
+  listMode = s.id === "list";
   localStorage.setItem("scanSession", s.id);
   show("scan");
   render();
@@ -441,7 +458,7 @@ $("byName").onsubmit = async (ev) => {
   const target = product ? { product_id: product.id } : { name: typed };
   const known = session.lines.find((l) => l.key === key);
   const line = known ? await step(known, 1) : await send(target, { delta: 1 }, key);
-  if (line) openQty(line);
+  if (line && !listMode) openQty(line);
 };
 
 $("doneBtn").onclick = async () => {
@@ -456,6 +473,24 @@ $("doneBtn").onclick = async () => {
 };
 
 $("againBtn").onclick = () => show("start");
+
+$("listBtn").onclick = async () => {
+  unlockAudio();
+  try { await begin(await api("list", {})); }
+  catch (e) { alert(e.message); }
+};
+$("newListBtn").onclick = async () => {
+  if (!confirm("Start a new scan list? The current one is emptied.")) return;
+  try { session = await api("list", { restart: true }); render(); status("New scan list"); }
+  catch (e) { status(`Error: ${e.message}`); }
+};
+// The list stays on the server for the assistant; this only leaves the page.
+$("leaveBtn").onclick = () => {
+  stopCamera();
+  localStorage.removeItem("scanSession");
+  listMode = false;
+  show("start");
+};
 
 // Wrong location picked: move the open session, scans included.
 $("changeBtn").onclick = () => {

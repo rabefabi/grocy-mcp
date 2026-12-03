@@ -7,6 +7,12 @@ session once it is booked. Sessions live in one JSON file in the data
 directory, so they survive a restart. There is at most one session per
 location: starting a new one replaces the old one.
 
+The **scan list** is a session without location under the fixed ID
+``list``: products the user scanned or typed to talk about with the
+assistant (``get_scan_list``), counted only as a number of scans. Nothing is
+booked from it. There is one; it stays until the page starts a new one or
+the tool clears it, and it is never closed.
+
 A session holds lines, keyed ``b:<barcode>`` for a scanned barcode,
 ``p:<product id>`` for a product picked by name, or ``n:<name>`` for a name
 the user typed that matches no product (yet). Each line has ``count``,
@@ -47,6 +53,8 @@ log = logging.getLogger("grocy_mcp")
 
 _lock = threading.Lock()
 
+LIST_ID = "list"
+
 
 def _path() -> Path:
     return Path(get_settings().data_dir) / "scan_sessions.json"
@@ -78,13 +86,32 @@ def get_session(session_id: str) -> dict[str, Any] | None:
 
 def latest_closed_session() -> dict[str, Any] | None:
     with _lock:
-        closed = [s for s in _load().values() if s.get("closed_at")]
+        closed = [s for k, s in _load().items() if s.get("closed_at") and k != LIST_ID]
     return max(closed, key=lambda s: s["closed_at"]) if closed else None
 
 
 def open_sessions() -> list[dict[str, Any]]:
     with _lock:
-        return [s for s in _load().values() if not s.get("closed_at")]
+        return [s for k, s in _load().items() if not s.get("closed_at") and k != LIST_ID]
+
+
+def scan_list(restart: bool = False) -> dict[str, Any]:
+    """The scan list, created on first use; restart empties it."""
+    with _lock:
+        sessions = _load()
+        current = sessions.get(LIST_ID)
+        if current is None or restart:
+            current = {
+                "id": LIST_ID,
+                "location_id": None,
+                "location_name": None,
+                "created_at": _now(),
+                "closed_at": None,
+                "lines": {},
+            }
+            sessions[LIST_ID] = current
+            _save(sessions)
+        return current
 
 
 def start_session(location_id: int, location_name: str | None) -> dict[str, Any]:
@@ -168,7 +195,7 @@ def move_session(
     with _lock:
         sessions = _load()
         session = sessions.get(session_id)
-        if session is None or session.get("closed_at"):
+        if session is None or session.get("closed_at") or session_id == LIST_ID:
             return None
         sessions = {
             k: s for k, s in sessions.items()
@@ -183,7 +210,7 @@ def close_session(session_id: str) -> dict[str, Any] | None:
     with _lock:
         sessions = _load()
         session = sessions.get(session_id)
-        if session is None:
+        if session is None or session_id == LIST_ID:
             return None
         session["closed_at"] = session.get("closed_at") or _now()
         _save(sessions)
@@ -327,6 +354,12 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             return JSONResponse({"error": "Unknown location"}, status_code=400)
         session = start_session(int(location["id"]), location.get("name"))
         return JSONResponse(_for_page(session))
+
+    @mcp.custom_route("/scan/api/list", methods=["POST"])
+    async def scan_list_open(request: Request) -> JSONResponse:
+        """The scan list (a session with ID ``list``); body {"restart": true} empties it."""
+        body = await request.json()
+        return JSONResponse(_for_page(scan_list(restart=bool(body.get("restart")))))
 
     @mcp.custom_route("/scan/api/sessions/{session_id}", methods=["GET"])
     async def scan_get(request: Request) -> JSONResponse:

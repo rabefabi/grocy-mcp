@@ -10,6 +10,7 @@ import pytest
 
 from grocy_mcp import scan_sessions
 from grocy_mcp.config import get_settings
+from grocy_mcp.tools import openfoodfacts
 
 
 @pytest.fixture
@@ -198,6 +199,81 @@ class TestScanSessions:
         assert res.status_code == 200
         assert "BarcodeDetector" in res.text
         assert "__VERSION__" not in res.text and "#scanner-page" in res.text
+
+
+class TestScanList:
+    @pytest.mark.asyncio
+    async def test_scan_list_collects_resolves_and_clears(
+        self, scan_api, call_tool, api_delete, create_product_api, name_factory, two_locations, monkeypatch
+    ):
+        loc_a, loc_b = two_locations
+        known_name = name_factory("list known")
+        code, unknown, gone = f"TEST-{time.time_ns()}", f"UNKNOWN-{time.time_ns()}", f"GONE-{time.time_ns()}"
+        typed = name_factory("Vanilla Mill")
+        # The page looked the unknown barcode up already: its answer is in the cache.
+        monkeypatch.setitem(
+            openfoodfacts._barcode_cache, unknown,
+            ({"status": "found", "product_name": "Cranberries", "brands": "ACME", "quantity": "200 g"}, None),
+        )
+        product_ids: list[int] = []
+        try:
+            known = int(create_product_api(known_name)["id"])
+            product_ids.append(known)
+            added = await call_tool("add_product_barcode", barcode=code, product_id=known)
+            assert added.get("status") == "success", added
+            for amount, location in ((2.0, loc_a), (3.0, loc_b)):
+                purchase = await call_tool(
+                    "purchase_product", product_id=known, amount=amount, location_id=int(location["id"])
+                )
+                assert purchase.get("status") == "success", purchase
+
+            empty = await call_tool("get_scan_list")
+            assert empty["products"] == [] and "suggestion" in empty
+
+            page = await _post(scan_api, "list", {})
+            assert (page["id"], page["location_id"], page["lines"]) == ("list", None, [])
+            for barcode in (code, code, unknown, gone):
+                await _post(scan_api, "sessions/list/lines", {"barcode": barcode, "delta": 1})
+            await _post(scan_api, "sessions/list/lines", {"name": typed, "delta": 1})
+            page = await _post(scan_api, "sessions/list/lines", {"barcode": gone, "remove": True})
+            assert {l["key"]: l["count"] for l in page["lines"]} == {
+                f"b:{code}": 2, f"b:{unknown}": 1, f"n:{typed.lower()}": 1,
+            }
+
+            # The list is no inventory session: never closed, never listed as one.
+            assert (await scan_api.post("sessions/list/close", json={})).status_code == 404
+            still = await call_tool("get_scan_session")
+            assert all(s["session_id"] != "list" for s in still.get("open_sessions", []))
+            assert "error" in await call_tool("get_scan_session", session_id="list")
+
+            result = await call_tool("get_scan_list")
+            [product] = result["products"]
+            assert (product["product_id"], product["product_name"], product["barcodes"], product["count"]) == (
+                known, known_name, [code], 2
+            )
+            assert product["stock"]["amount"] == 5.0
+            assert {(l["location_id"], l["amount"]) for l in product["stock"]["locations"]} == {
+                (int(loc_a["id"]), 2.0), (int(loc_b["id"]), 3.0)
+            }
+            assert result["unknown_barcodes"] == [{
+                "barcode": unknown, "count": 1, "label": None,
+                "openfoodfacts": {"status": "found", "product_name": "Cranberries", "brands": "ACME", "quantity": "200 g"},
+            }]
+            [name] = result["unknown_names"]
+            assert (name["name"], name["count"]) == (typed, 1)
+            assert "cleared" not in result
+
+            # Reading does not use it up; clear returns it once more and empties it.
+            cleared = await call_tool("get_scan_list", clear=True)
+            assert cleared["cleared"] is True and cleared["products"] == result["products"]
+            assert (await call_tool("get_scan_list"))["products"] == []
+
+            # New list on the page empties it as well.
+            await _post(scan_api, "sessions/list/lines", {"barcode": code, "delta": 1})
+            assert (await _post(scan_api, "list", {"restart": True}))["lines"] == []
+        finally:
+            for pid in product_ids:
+                api_delete(f"/api/objects/products/{pid}")
 
 
 class TestPackageSize:

@@ -97,14 +97,16 @@ The server itself has no client authentication: put it behind a proxy that check
 
 ## Scanner page
 
-`/scan` on the server is a small page for counting a storage location (an inventory) with the phone camera.
+`/scan` on the server is a small page for counting a storage location (an inventory) with the phone camera, or for collecting products to talk about (the scan list).
 
 1. Pick the location and press Start. Picked the wrong one? *Change* moves the session, scans included.
 2. Scan every package once. A green flash means the product is known, amber means Grocy does not know the barcode yet; the page then shows the Open Food Facts name, and you can add a name hint.
 3. Use + and − for several of the same. For an opened package, tap the number and pick ¼, ½ or ¾, or switch to g/ml and type the amount. Products without a barcode are added by name, also names Grocy does not know yet.
 4. Press Done and ask your assistant to book it. With the `grocy-inventory-count` skill it reads the session (`get_scan_session`), resolves unknown items with you, shows a summary and books after you confirm (`set_stock_amount`).
 
-The camera needs Chrome on Android and HTTPS; other browsers can type the barcode digits. Sessions are kept in `DATA_DIR`; one session per location, a new one replaces the old. The page and its API have no authentication of their own, so serve them only behind a reverse proxy in a trusted network.
+**Scan list.** To ask your assistant about a few products without counting a location ("what is this", "put these together"), press *Open scan list* instead and scan them; scanning a code again counts it up, ✕ removes a line. Nothing is booked. The assistant reads the list with `get_scan_list` (products with their stock per location, unknown codes with the Open Food Facts hint); it stays until you press *New list* or the assistant clears it.
+
+The camera needs Chrome on Android and HTTPS; other browsers can type the barcode digits. Sessions and the scan list are kept in `DATA_DIR`; one session per location, a new one replaces the old. The page and its API have no authentication of their own, so serve them only behind a reverse proxy in a trusted network.
 
 ## Skills
 

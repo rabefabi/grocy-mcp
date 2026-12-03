@@ -40,6 +40,10 @@ _Avoid_: Stocktake, audit, Bestandsabgleich
 The barcodes scanned at one **Location** during an **Inventory**, each with the number of times it was scanned. It is open until the user finishes it and is deleted once it is booked.
 _Avoid_: Scan batch, queue
 
+**Scan list**:
+The barcodes and typed product names collected on the scanner page without a **Location**, to talk about them with the assistant, each with the number of times it was scanned. Nothing is counted against stock or booked from it. There is one; it stays until the user starts a new one or the assistant clears it.
+_Avoid_: Merkliste, watch list, basket
+
 ### Versioning
 
 **Release**:
