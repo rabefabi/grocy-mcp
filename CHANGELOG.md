@@ -9,6 +9,7 @@ a change in `X` adds features or contains breaking changes, so read it first.
 
 ### Added
 
+- `grocy-product-management` skill: "Scan list" playbook ("look at my scans"): read the list with `get_scan_list`, book nothing unasked, ask before clearing it. `grocy-inventory-count` points to it.
 - Scan list on the scanner page: *Open scan list* collects scanned barcodes and typed product names without a location, to talk about them with the assistant; nothing is counted or booked. Scanning a code again counts it up, ✕ removes a line, *New list* empties it. `get_scan_list` returns it resolved to products (times scanned, barcodes, total stock and stock per location), unknown barcodes with the Open Food Facts hint the page already looked up, and typed names without product with candidates; it stays until the page starts a new list or `get_scan_list(clear=True)` empties it.
 - `add_product_barcode` takes `store_name`: sets the store of a new or existing barcode, `""` clears it. Barcodes in `get_products` and `add_product_barcode` results carry `store_id` and `store_name`.
 - `create_location` and `create_product_group` add a storage location or product group; a name that exists already (trimmed, ignoring case) returns the existing entry as `status: "exists"`.

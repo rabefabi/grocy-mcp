@@ -9,6 +9,7 @@ description: >
   conversions, or manage product metadata. Also trigger when the user says
   "add goat cheese to my products", "create a new product", "look up
   nutritional info for X", "scan this barcode", sends a photo of a barcode,
+  says "look at my scans" / "schau dir meine Scans an" (the scan list),
   or discusses product database management. For tracking stock of existing
   products, use grocy-inventory-management instead.
 ---
@@ -49,6 +50,7 @@ Each Grocy product has:
 
 - `add_product_barcode(barcode=..., product_name=..., product_id=..., amount=..., unit_name=..., note=..., store_name=...)` — attach a barcode to a product. `amount` is the package size in `unit_name` (default: the product's stock unit); `note` is the brand or variety and lands on stock entries booked with the barcode. All-digit barcodes of 8, 12, 13 or 14 digits must pass the GTIN check digit. `store_name` sets the store the barcode belongs to (an existing one), `""` clears it. On a barcode the product already has, `amount`, `note` and `store_name` update it (`status: "updated"`), e.g. to add the package size later; otherwise it returns `status: "unchanged"`. It returns an error naming `existing_product` if another product has it.
 - `remove_product_barcode(barcode=...)` — remove a barcode from the product that carries it.
+- `get_scan_list(clear=...)` — the **scan list**: products the user scanned or typed on the scanner page without a location, to talk about. `products` (with `count` = times scanned, `barcodes`, and `stock`: total and per location), `unknown_barcodes` (with the cached `openfoodfacts` hint, or null), `unknown_names` (with `candidates`). Reading does not empty it; `clear=True` does.
 
 ### Unit Operations
 
@@ -158,6 +160,15 @@ Agent: add_product_barcode(product_name="BBQ sauce", barcode="4006381333931", am
 Agent: "Done. Scanning it now books 1.2 bottles of BBQ sauce. Did you just buy it, or is it already in stock?"
 ```
 
+## Workflow: Scan List
+
+The user scanned products on the scanner page (*Open scan list*, no location) and wants to talk about them: "look at my scans", "put these together", "what are these".
+
+1. **Fetch.** `get_scan_list()`. Empty: ask them to scan on the page first.
+2. **Talk about them.** Name each product with its stock (`stock.locations`) and work through unknown barcodes and names as in the Barcode Conversation above (`openfoodfacts` set: no new lookup needed; `candidates` for typed names). "Put these together" usually means one product for several barcodes (see Merging a Duplicate) or moving stock into one location (`transfer_product`).
+3. **Nothing is booked by default.** The list is no inventory and no purchase. Change products and barcodes as agreed; book stock only on an explicit request ("I just bought these", "move them to the pantry").
+4. **Clear when done.** Ask whether to empty the list; on yes, `get_scan_list(clear=True)`. Otherwise it stays for the next conversation.
+
 ## How Detailed to Track
 
 This section is the rule for units and product cuts; other skills refer to it.
@@ -262,6 +273,7 @@ Use the household profile to suggest defaults:
 | "Scan barcode 123..." / photo of a barcode | `get_products(barcode="...")` → if unknown `lookup_product_openfoodfacts(barcode="...")` + similar products → `add_product_barcode()` |
 | "What is this barcode?" | `get_products(barcode="...")` |
 | "Remove this barcode" | `remove_product_barcode(barcode="...")` |
+| "Look at my scans" | `get_scan_list()` → talk, book nothing unasked → ask, then `get_scan_list(clear=True)` |
 | "What units are available?" | `get_master_data()` → `quantity_units` |
 | "What locations exist?" | `get_master_data()` → `locations` |
 

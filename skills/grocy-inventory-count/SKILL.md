@@ -37,7 +37,7 @@ Load the **grocy-household-profile** skill for: locations and typical best-befor
 
 ### Step 1: Fetch
 
-When the user says they are done scanning, call `get_scan_session()`. An error with `open_sessions` means they have not pressed Done yet. An old `closed_at` (hours or days) means stale counts: ask before using them, because consumption since then would be overwritten.
+When the user says they are done scanning, call `get_scan_session()`. Scanned without a location (the scan list, to talk about products)? That is `get_scan_list()`, see grocy-product-management. An error with `open_sessions` means they have not pressed Done yet. An old `closed_at` (hours or days) means stale counts: ask before using them, because consumption since then would be overwritten.
 
 ### Step 2: Resolve, then ask once
 
