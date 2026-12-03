@@ -9,6 +9,7 @@ a change in `X` adds features or contains breaking changes, so read it first.
 
 ### Added
 
+- Home Assistant add-on: the scanner page is a sidebar panel (*Grocy Scanner*, through Ingress, also in the Companion app; turn on *Show in sidebar*). Scan sessions and the scan list are kept in the add-on's `/data` and survive restarts and updates. In a frame the page links to *Open in new tab*, also in the message when the camera is unavailable. `/scan/` serves the page instead of redirecting to `/scan`, which lost a proxy's path prefix.
 - `grocy-product-management` skill: "Scan list" playbook ("look at my scans"): read the list with `get_scan_list`, book nothing unasked, ask before clearing it. `grocy-inventory-count` points to it.
 - Scan list on the scanner page: *Open scan list* collects scanned barcodes and typed product names without a location, to talk about them with the assistant; nothing is counted or booked. Scanning a code again counts it up, ✕ removes a line, *New list* empties it. `get_scan_list` returns it resolved to products (times scanned, barcodes, total stock and stock per location), unknown barcodes with the Open Food Facts hint the page already looked up, and typed names without product with candidates; it stays until the page starts a new list or `get_scan_list(clear=True)` empties it.
 - `add_product_barcode` takes `store_name`: sets the store of a new or existing barcode, `""` clears it. Barcodes in `get_products` and `add_product_barcode` results carry `store_id` and `store_name`.

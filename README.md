@@ -106,6 +106,8 @@ The server itself has no client authentication: put it behind a proxy that check
 
 **Scan list.** To ask your assistant about a few products without counting a location ("what is this", "put these together"), press *Open scan list* instead and scan them; scanning a code again counts it up, ✕ removes a line. Nothing is booked. The assistant reads the list with `get_scan_list` (products with their stock per location, unknown codes with the Open Food Facts hint); it stays until you press *New list* or the assistant clears it.
 
+In Home Assistant the add-on shows the page as the sidebar panel *Grocy Scanner* (see [DOCS.md](DOCS.md#scanner-in-the-sidebar)); inside a frame the page offers *Open in new tab* in case the camera is blocked there.
+
 The camera needs Chrome on Android and HTTPS; other browsers can type the barcode digits. Sessions and the scan list are kept in `DATA_DIR`; one session per location, a new one replaces the old. The page and its API have no authentication of their own, so serve them only behind a reverse proxy in a trusted network.
 
 ## Skills

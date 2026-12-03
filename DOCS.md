@@ -106,6 +106,23 @@ and, with option B, the `Authorization` header. For example in Claude Code's
 
 With option A, use `http://<your-ha-ip>:8001/mcp` and leave out `headers`.
 
+## Scanner in the sidebar
+
+The add-on serves its scanner page (counting a storage location, or the scan
+list for talking about products with your assistant; see the
+[README](https://github.com/rabefabi/grocy-mcp#scanner-page)) as a Home
+Assistant panel. Turn on **Show in sidebar** on the add-on's info page; the
+entry is called *Grocy Scanner*. It goes through Home Assistant's login
+(Ingress), so it needs no published port, and it works in the Companion app
+too.
+
+The camera needs Chrome on Android (other browsers can type the barcode
+digits) and Home Assistant opened over **HTTPS**; over plain `http://` the
+browser blocks it. If the camera stays off in the panel, tap *Open in new tab*
+at the bottom of the page: it opens the same page outside the panel frame.
+Scan sessions and the scan list are kept in the add-on's `/data` and survive
+restarts and updates.
+
 ## Grocy Unit Handling
 
 Grocy uses a flexible unit system with three assignments per product:

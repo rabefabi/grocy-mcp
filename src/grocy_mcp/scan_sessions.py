@@ -321,7 +321,10 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
     def _for_page(session: dict[str, Any]) -> dict[str, Any]:
         return {**session, "lines": resolve_lines(client, session)}
 
+    # /scan/ too: Starlette's slash redirect points to an absolute /scan, which
+    # loses a proxy's path prefix (Home Assistant Ingress).
     @mcp.custom_route("/scan", methods=["GET"])
+    @mcp.custom_route("/scan/", methods=["GET"])
     async def scan_page(request: Request) -> HTMLResponse:
         html = files("grocy_mcp").joinpath("static/scan.html").read_text(encoding="utf-8")
         return HTMLResponse(html.replace("__VERSION__", __version__))

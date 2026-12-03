@@ -116,7 +116,7 @@
   <button id="againBtn">Scan another location</button>
 </section>
 
-<p class="about">grocy-mcp __VERSION__ · <a href="https://github.com/rabefabi/grocy-mcp#scanner-page" target="_blank" rel="noopener">Help &amp; source</a></p>
+<p class="about">grocy-mcp __VERSION__ · <a href="https://github.com/rabefabi/grocy-mcp#scanner-page" target="_blank" rel="noopener">Help &amp; source</a><span id="newTab" hidden> · <a target="_blank">Open in new tab</a></span></p>
 
 <footer id="footer" hidden>
   <div class="row">
@@ -160,6 +160,10 @@ const base = location.pathname.replace(/\/?$/, "/") + "api/";
 const $ = (id) => document.getElementById(id);
 let session = null, listMode = false, detector = null, stream = null, pausedUntil = 0, products = [], editing = null;
 const off = {};  // barcode -> Open Food Facts hint, fetched once per barcode
+// In a frame (Home Assistant sidebar panel) the camera may be blocked: offer the same page as a tab.
+const framed = window.top !== window.self;
+$("newTab").hidden = !framed;
+$("newTab").firstElementChild.href = location.href;
 
 async function api(path, body) {
   const res = await fetch(base + path, body === undefined ? {} : {
@@ -387,7 +391,8 @@ async function startCamera() {
     requestAnimationFrame(detectLoop);
   } catch (e) {
     $("camera").hidden = true;
-    status(`Camera unavailable (${e.message}). Type the codes below.`);
+    status(`Camera unavailable (${e.message}). Type the codes below${framed ? " or open the page in a new tab" : ""}.`);
+    if (framed) $("status").append(" ", $("newTab").firstElementChild.cloneNode(true));
   }
 }
 

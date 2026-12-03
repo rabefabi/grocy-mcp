@@ -51,6 +51,10 @@ export GROCY_URL
 export GROCY_API_TOKEN
 export LOG_LEVEL
 export MCP_PORT=8001
+# Scan sessions and the scan list; /data survives restarts and updates.
+export DATA_DIR=/data/state
+mkdir -p "${DATA_DIR}"
+chown appuser:appgroup "${DATA_DIR}"
 
 # ---------------------------------------------------------------------------
 # Drop to non-root user for the Python process

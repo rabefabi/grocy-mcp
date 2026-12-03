@@ -199,6 +199,8 @@ class TestScanSessions:
         assert res.status_code == 200
         assert "BarcodeDetector" in res.text
         assert "__VERSION__" not in res.text and "#scanner-page" in res.text
+        # No redirect: behind Home Assistant Ingress it would drop the path prefix.
+        assert (await scan_api.get("http://test/scan/")).status_code == 200
 
 
 class TestScanList:
