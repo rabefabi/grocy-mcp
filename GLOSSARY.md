@@ -44,6 +44,12 @@ _Avoid_: Scan batch, queue
 The barcodes and typed product names collected on the scanner page without a **Location**, to talk about them with the assistant, each with the number of times it was scanned. Nothing is counted against stock or booked from it. There is one; it stays until the user starts a new one or the assistant clears it.
 _Avoid_: Merkliste, watch list, basket
 
+### Documents
+
+**Document upload**:
+A PDF the user uploaded on the scanner page so the assistant can read it, kept only as its text and only for a few days. It can be a **Receipt**, a recipe or anything else.
+_Avoid_: Upload, pending receipt, attachment, offener Bon
+
 ### Versioning
 
 **Release**:
