@@ -16,6 +16,7 @@ if TYPE_CHECKING:
 log = logging.getLogger("grocy_mcp")
 
 from . import (
+    documents,
     inventory,
     lookups,
     meal_plans,
@@ -39,6 +40,7 @@ def register_all(mcp: FastMCP, client: GrocyClient) -> None:
     meal_plans.register(mcp, client)
     receipts.register(mcp, client)
     scan.register(mcp, client)
+    documents.register(mcp, client)
 
 
 def grocy_error_result(exc: Exception) -> dict[str, Any]:

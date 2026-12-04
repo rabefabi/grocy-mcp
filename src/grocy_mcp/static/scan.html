@@ -57,7 +57,14 @@
   .about { color: var(--muted); font-size: .8rem; text-align: center; margin-top: 32px; }
   .about a { color: inherit; }
   #moveRow { margin-top: 8px; }
-  #listStart { margin-top: 24px; }
+  #listStart, #docStart { margin-top: 24px; }
+  #docs li { align-items: flex-start; cursor: pointer; }
+  #docs .meta { color: var(--muted); font-size: .85rem; overflow-wrap: anywhere; }
+  #docs .grow { flex: 1; min-width: 0; }
+  #docStatus { color: var(--muted); font-size: .9rem; margin-top: 6px; min-height: 1.2em; }
+  #docs .rm { flex: none; width: 44px; padding: 8px 0; }
+  #docPreview { white-space: pre-wrap; overflow-wrap: anywhere; font: .85rem/1.35 ui-monospace, monospace; background: #8881;
+    border-radius: 8px; padding: 10px; margin: 8px 0; max-height: 40vh; overflow: auto; }
   body:not(.list) li .rm, body.list #changeBtn { display: none; }
   [hidden] { display: none !important; }
 </style>
@@ -87,6 +94,14 @@
   <div id="listStart">
     <p>Just want to ask your assistant about a few products? Scan them into the scan list: no location, nothing is counted or booked.</p>
     <button id="listBtn">Open scan list</button>
+  </div>
+  <div id="docStart">
+    <p>Has your assistant no access to a PDF (a receipt, a recipe)? Upload it here and tell your assistant: it reads the text, and the file itself is not kept.</p>
+    <button id="docBtn">Upload PDF</button>
+    <input id="docFile" type="file" accept="application/pdf,.pdf" hidden>
+    <div id="docStatus" class="hint"></div>
+    <pre id="docPreview" hidden></pre>
+    <ul id="docs"></ul>
   </div>
 </section>
 
@@ -513,7 +528,75 @@ $("moveBtn").onclick = async () => {
   } catch (e) { status(`Error: ${e.message}`); }
 };
 
+// Document uploads: the PDF goes as the raw body; the server keeps its text for 3 days.
+const MAX_PDF = 10 * 1024 * 1024;
+const when = (iso) => new Date(iso).toLocaleString(undefined, { dateStyle: "short", timeStyle: "short" });
+function docMessage(text) { $("docStatus").textContent = text; }
+async function docCall(path, init) {
+  const res = await fetch(base + path, init);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || res.statusText);
+  return data;
+}
+async function loadDocs() {
+  try {
+    const docs = await docCall("documents");
+    $("docs").replaceChildren(...docs.map((d) => {
+      const li = document.createElement("li");
+      const text = document.createElement("div");
+      text.className = "grow";
+      const first = document.createElement("div");
+      first.className = "first name";
+      first.textContent = d.first_line || d.file_name;
+      const meta = document.createElement("div");
+      meta.className = "meta";
+      meta.textContent = `${when(d.uploaded_at)} · ${d.file_name} · ${d.pages} p., ${fmt(d.chars)} characters`;
+      text.append(first, meta);
+      const rm = document.createElement("button");
+      rm.className = "rm";
+      rm.textContent = "✕";
+      rm.setAttribute("aria-label", `Delete ${d.file_name}`);
+      rm.onclick = async (ev) => {
+        ev.stopPropagation();
+        if (!confirm(`Delete ${d.file_name}?`)) return;
+        try { await docCall(`documents/${d.id}`, { method: "DELETE" }); $("docPreview").hidden = true; loadDocs(); }
+        catch (e) { docMessage(`Error: ${e.message}`); }
+      };
+      li.onclick = async () => {
+        try { showPreview((await docCall(`documents/${d.id}`)).text); }
+        catch (e) { docMessage(`Error: ${e.message}`); }
+      };
+      li.append(text, rm);
+      return li;
+    }));
+  } catch (e) { docMessage(`Error: ${e.message}`); }
+}
+function showPreview(text) {
+  $("docPreview").textContent = text;
+  $("docPreview").hidden = false;
+}
+$("docBtn").onclick = () => $("docFile").click();
+$("docFile").onchange = async () => {
+  const file = $("docFile").files[0];
+  $("docFile").value = "";
+  if (!file) return;
+  $("docPreview").hidden = true;
+  if (file.size > MAX_PDF) return docMessage("The file is larger than 10 MB");
+  docMessage("Uploading…");
+  try {
+    const d = await docCall("documents", {
+      method: "POST",
+      headers: { "Content-Type": "application/pdf", "X-File-Name": encodeURIComponent(file.name) },
+      body: file,
+    });
+    docMessage(`Uploaded ${d.file_name}: ${fmt(d.chars)} characters. Tell your assistant.`);
+    showPreview(d.preview);
+    loadDocs();
+  } catch (e) { docMessage(e.message); }
+};
+
 (async () => {
+  loadDocs();
   try {
     const [locations, productList] = await Promise.all([api("locations"), api("products")]);
     products = productList;

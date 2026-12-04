@@ -10,6 +10,7 @@ dependencies = [
     "mcp[cli]>=1.9,<2",
     "python-dotenv>=1.0",
     "Pillow>=11.0",
+    "pypdf>=7.2.0",
 ]
 
 [project.urls]

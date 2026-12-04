@@ -72,7 +72,7 @@ just grocy-mcp-run staging     # runs against the Grocy in .env
 | `GROCY_API_TOKEN` | yes      | API key from Grocy                                   |
 | `LOG_LEVEL`       | no       | `debug`, `info`, `warning`, `error` (default `info`) |
 | `MCP_PORT`        | no       | Port the server listens on (default `8000`)          |
-| `DATA_DIR`        | no       | Directory for scan sessions (default `data`)         |
+| `DATA_DIR`        | no       | Directory for scan sessions and document uploads (default `data`) |
 
 ## Connecting an MCP client
 
@@ -106,9 +106,11 @@ The server itself has no client authentication: put it behind a proxy that check
 
 **Scan list.** To ask your assistant about a few products without counting a location ("what is this", "put these together"), press *Open scan list* instead and scan them; scanning a code again counts it up, ✕ removes a line. Nothing is booked. The assistant reads the list with `get_scan_list` (products with their stock per location, unknown codes with the Open Food Facts hint); it stays until you press *New list* or the assistant clears it.
 
+**Document upload.** If your chat client does not pass PDF attachments on to the assistant, press *Upload PDF* on the start screen (a receipt such as a REWE eBon, a recipe; text PDFs up to 10 MB, no scans or photos) and tell your assistant. The server keeps only the text, for 3 days; the list below the button shows what is stored, tap an entry to preview it, ✕ deletes it. The assistant reads it with `list_document_uploads` and `get_document_upload`; the `grocy-receipt-import` skill books a receipt from it with `purchase_receipt(document_id=...)`, which deletes the upload, and `grocy-recipe-import` imports a recipe from it.
+
 In Home Assistant the add-on shows the page as the sidebar panel *Grocy Scanner* (see [DOCS.md](DOCS.md#scanner-in-the-sidebar)); inside a frame the page offers *Open in new tab* in case the camera is blocked there.
 
-The camera needs Chrome on Android and HTTPS; other browsers can type the barcode digits. Sessions and the scan list are kept in `DATA_DIR`; one session per location, a new one replaces the old. The page and its API have no authentication of their own, so serve them only behind a reverse proxy in a trusted network.
+The camera needs Chrome on Android and HTTPS; other browsers can type the barcode digits. Sessions, the scan list and document uploads are kept in `DATA_DIR`; one session per location, a new one replaces the old. The page and its API have no authentication of their own, so serve them only behind a reverse proxy in a trusted network.
 
 ## Skills
 

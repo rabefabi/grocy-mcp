@@ -123,6 +123,12 @@ at the bottom of the page: it opens the same page outside the panel frame.
 Scan sessions and the scan list are kept in the add-on's `/data` and survive
 restarts and updates.
 
+The same page uploads PDFs for your assistant: press **Upload PDF** (a receipt,
+a recipe; text PDFs up to 10 MB). The add-on keeps only the text, for 3 days,
+in `/data`; your assistant reads it with `list_document_uploads` and
+`get_document_upload`. See the
+[README](https://github.com/rabefabi/grocy-mcp#scanner-page).
+
 ## Grocy Unit Handling
 
 Grocy uses a flexible unit system with three assignments per product:

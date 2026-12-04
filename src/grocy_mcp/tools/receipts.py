@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, Field
 
+from .. import document_uploads
 from ..utils.annotations import DESTRUCTIVE, READ_ONLY
 from ..utils.barcodes import barcode_key
 from ..utils.resolve import resolve_by_name, resolve_name_and_id
@@ -470,7 +471,11 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
 
     @mcp.tool(annotations=DESTRUCTIVE)
     def purchase_receipt(
-        store: str, total: float, lines: list[ReceiptLine], note: str = ""
+        store: str,
+        total: float,
+        lines: list[ReceiptLine],
+        note: str = "",
+        document_id: str = "",
     ) -> dict[str, Any]:
         """
         Book a store receipt: every product line becomes a purchase in stock.
@@ -491,6 +496,10 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             total: Receipt total as printed (e.g. the SUMME line)
             lines: The same lines as for check_receipt
             note: Note on every stock entry, e.g. "REWE 2026-01-15"
+            document_id: The document upload the lines were read from
+                (get_document_upload). It is deleted once the receipt is
+                booked, so it is not booked twice; with "rejected" or
+                "partial" it stays. An unknown id does not stop the booking.
 
         Returns:
             status: "booked", "rejected" (nothing booked; see sum and lines)
@@ -501,7 +510,9 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             product_name, amount, unit_name, price per stock unit), skipped
             (line numbers), aliases_learned ({alias, product_name}),
             shopping_list ({product_id, product_name, removed, left,
-            unit_name}; amounts in the product's stock unit), sum.
+            unit_name}; amounts in the product's stock unit), sum,
+            document_upload ({id, deleted}; error "not found" for an unknown
+            id; only with document_id and status "booked").
         """
         planned = _plan(client, store, total, lines)
         if not planned["ok"]:
@@ -538,6 +549,12 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
                 error=str(e),
                 not_booked=[x["line"] for x in bookable if x not in booked],
             )
+
+        if document_id and result["status"] == "booked":
+            deleted = document_uploads.delete_upload(document_id)
+            result["document_upload"] = {"id": document_id, "deleted": deleted}
+            if not deleted:
+                result["document_upload"]["error"] = "not found (deleted or older than 3 days)"
 
         result["booked"] = [
             {
