@@ -162,7 +162,7 @@ Agent: "Done. Scanning it now books 1.2 bottles of BBQ sauce. Did you just buy i
 
 ## Workflow: Scan List
 
-The user scanned products on the scanner page (*Open scan list*, no location) and wants to talk about them: "look at my scans", "put these together", "what are these".
+The user scanned products on the scanner page (*Scan barcodes* > *Scan list*, no location) and wants to talk about them: "look at my scans", "put these together", "what are these".
 
 1. **Fetch.** `get_scan_list()`. Empty: ask them to scan on the page first.
 2. **Talk about them.** Name each product with its stock (`stock.locations`) and work through unknown barcodes and names as in the Barcode Conversation above (`openfoodfacts` set: no new lookup needed; `candidates` for typed names). "Put these together" usually means one product for several barcodes (see Merging a Duplicate) or moving stock into one location (`transfer_product`).

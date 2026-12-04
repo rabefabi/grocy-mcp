@@ -97,16 +97,18 @@ The server itself has no client authentication: put it behind a proxy that check
 
 ## Scanner page
 
-`/scan` on the server is a small page for counting a storage location (an inventory) with the phone camera, or for collecting products to talk about (the scan list).
+`/scan` on the server is a small page with two buttons: *Scan barcodes* (with the phone camera) and *Upload PDF*. *Scan barcodes* offers *Inventory* (counting a storage location) and *Scan list* (collecting products to talk about). Every screen has a *Back* button.
+
+**Inventory.**
 
 1. Pick the location and press Start. Picked the wrong one? *Change* moves the session, scans included.
 2. Scan every package once. A green flash means the product is known, amber means Grocy does not know the barcode yet; the page then shows the Open Food Facts name, and you can add a name hint.
 3. Use + and − for several of the same. For an opened package, tap the number and pick ¼, ½ or ¾, or switch to g/ml and type the amount. Products without a barcode are added by name, also names Grocy does not know yet.
 4. Press Done and ask your assistant to book it. With the `grocy-inventory-count` skill it reads the session (`get_scan_session`), resolves unknown items with you, shows a summary and books after you confirm (`set_stock_amount`).
 
-**Scan list.** To ask your assistant about a few products without counting a location ("what is this", "put these together"), press *Open scan list* instead and scan them; scanning a code again counts it up, ✕ removes a line. Nothing is booked. The assistant reads the list with `get_scan_list` (products with their stock per location, unknown codes with the Open Food Facts hint); it stays until you press *New list* or the assistant clears it.
+**Scan list.** To ask your assistant about a few products without counting a location ("what is this", "put these together"), choose *Scan list* instead of *Inventory* and scan them; scanning a code again counts it up, ✕ removes a line. Nothing is booked. The assistant reads the list with `get_scan_list` (products with their stock per location, unknown codes with the Open Food Facts hint); it stays until you press *New list* or the assistant clears it.
 
-**Document upload.** If your chat client does not pass PDF attachments on to the assistant, press *Upload PDF* on the start screen (a receipt such as a REWE eBon, a recipe; text PDFs up to 10 MB, no scans or photos) and tell your assistant. The server keeps only the text, for 3 days; the list below the button shows what is stored, tap an entry to preview it, ✕ deletes it. The assistant reads it with `list_document_uploads` and `get_document_upload`; the `grocy-receipt-import` skill books a receipt from it with `purchase_receipt(document_id=...)`, which deletes the upload, and `grocy-recipe-import` imports a recipe from it.
+**Document upload.** If your chat client does not pass PDF attachments on to the assistant, press *Upload PDF* on the start screen and then the upload button (a receipt such as a REWE eBon, a recipe; text PDFs up to 10 MB, no scans or photos) and tell your assistant. The server keeps only the text, for 3 days; the list on that screen shows what is stored, tap an entry to preview it, ✕ deletes it. The assistant reads it with `list_document_uploads` and `get_document_upload`; the `grocy-receipt-import` skill books a receipt from it with `purchase_receipt(document_id=...)`, which deletes the upload, and `grocy-recipe-import` imports a recipe from it.
 
 In Home Assistant the add-on shows the page as the sidebar panel *Grocy Scanner* (see [DOCS.md](DOCS.md#scanner-in-the-sidebar)); inside a frame the page offers *Open in new tab* in case the camera is blocked there.
 

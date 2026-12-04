@@ -51,7 +51,7 @@ Pass **every** line of the receipt, skipped ones included, in printed order. The
 
 Read the receipt whichever way you can: a PDF, a photo or pasted text you read yourself. When the user says "I uploaded the receipt", or shares a PDF that does not reach you (some chat clients do not pass attachments on, and you have no way to read one), use the document upload:
 
-1. `list_document_uploads()`. Take the newest upload with `read_at` null; with several unread ones, ask which one is meant by `file_name` and `first_line`. None: ask the user to upload the PDF on the scanner page (*Upload PDF* on its start screen). The server keeps only the text, for 3 days.
+1. `list_document_uploads()`. Take the newest upload with `read_at` null; with several unread ones, ask which one is meant by `file_name` and `first_line`. None: ask the user to upload the PDF on the scanner page (*Upload PDF* on its start screen, then the upload button). The server keeps only the text, for 3 days.
 2. `get_document_upload(id=...)`: the text is the PDF's own, see below. Pass its lines through the workflow as usual.
 3. Book with `purchase_receipt(..., document_id=<id>)`, so the upload is deleted and not booked twice. After `rejected` or `partial` it stays for the retry.
 

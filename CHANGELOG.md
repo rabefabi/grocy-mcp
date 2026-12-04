@@ -11,6 +11,10 @@ a change in `X` adds features or contains breaking changes, so read it first.
 
 - **Document upload**: upload a text PDF (a receipt such as a REWE eBon, a recipe) on the scanner page and tell your assistant. The server keeps only the text, for 3 days; your assistant reads it with `list_document_uploads` and `get_document_upload`, which helps when your chat client does not pass PDF attachments on. `purchase_receipt` takes an optional `document_id` and deletes the upload once the receipt is booked.
 
+### Changed
+
+- **Scanner page layout**: the start screen offers *Scan barcodes* (then *Scan list* or *Inventory*) and *Upload PDF*, each with a *Back* button; the browser back button works too. The delete button (✕) of an uploaded document was invisible and is fixed.
+
 ## 0.3.0 – 2026-12-04
 
 ### Added

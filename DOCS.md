@@ -108,7 +108,7 @@ With option A, use `http://<your-ha-ip>:8001/mcp` and leave out `headers`.
 
 ## Scanner in the sidebar
 
-The add-on serves its scanner page (counting a storage location, or the scan
+The add-on serves its scanner page (*Scan barcodes*: counting a storage location, or the scan
 list for talking about products with your assistant; see the
 [README](https://github.com/rabefabi/grocy-mcp#scanner-page)) as a Home
 Assistant panel. Turn on **Show in sidebar** on the add-on's info page; the
@@ -123,7 +123,7 @@ at the bottom of the page: it opens the same page outside the panel frame.
 Scan sessions and the scan list are kept in the add-on's `/data` and survive
 restarts and updates.
 
-The same page uploads PDFs for your assistant: press **Upload PDF** (a receipt,
+The same page uploads PDFs for your assistant: press **Upload PDF** on its start screen (a receipt,
 a recipe; text PDFs up to 10 MB). The add-on keeps only the text, for 3 days,
 in `/data`; your assistant reads it with `list_document_uploads` and
 `get_document_upload`. See the
