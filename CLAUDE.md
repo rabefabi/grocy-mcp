@@ -13,7 +13,7 @@ An MCP server wrapping the Grocy REST API as tools for AI agents. Ships as a Hom
 |---|---|---|---|---|
 | Dev | Claude Code | local, `just grocy-mcp-run` | local test instance (`.env.grocy.test`) | Claude develops and verifies on its own |
 | Staging | Claude Code | local, `just grocy-mcp-run staging` | production (`.env`) | the user tests new features by hand |
-| Prod | Hermes ("Karl Koch") | Home Assistant add-on | production | everyday use |
+| Prod | AI assistant of choice | Home Assistant add-on | production | everyday use |
 
 Claude works in Dev. Run the server against production Grocy only when the user asks for it.
 
