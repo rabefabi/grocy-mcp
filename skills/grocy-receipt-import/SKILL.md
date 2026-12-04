@@ -5,7 +5,7 @@ description: >
   stock with its price and store, and the shopping list shrinks accordingly.
   Use this skill whenever the user shares a receipt (a PDF such as a REWE eBon,
   a photo or pasted receipt text) or says "here is my receipt", "book this
-  receipt", "I went shopping, here's the bon". For a single product bought
+  receipt", "I went shopping, here's the bon", "I uploaded the receipt". For a single product bought
   without a receipt, use grocy-inventory-management. For barcodes, use
   grocy-product-management.
 ---
@@ -26,7 +26,9 @@ Load the **grocy-household-profile** skill for: locations, quantity units and ty
 ## Available MCP Tools
 
 - `check_receipt(store=..., total=..., lines=[...])` — resolves every line, computes the stock amount it adds and checks the sum. Changes nothing. Returns `ok`, `sum` (`difference` = total − sum of all lines), `counts` and per line `status`: `alias` (known), `assigned` (you gave the product; `learns_alias` shows the alias that will be remembered), `unknown` (with up to 3 `candidates`), `needs_conversion` (a weight line whose product has no real kg conversion, or a known line whose remembered package size is in a unit without a real conversion to the stock unit) or `skipped`. `issue` explains every line that blocks booking; `warning` marks a line that books 1 per piece because its package size is unknown. `store_exists` says whether Grocy knows the store yet (`purchase_receipt` creates it).
-- `purchase_receipt(store=..., total=..., lines=[...], note=...)` — books all product lines, learns the aliases of assigned lines, reduces the shopping list. Books **nothing** if any line has an issue or the sum is off (`status: "rejected"`).
+- `purchase_receipt(store=..., total=..., lines=[...], note=..., document_id=...)` — books all product lines, learns the aliases of assigned lines, reduces the shopping list. Books **nothing** if any line has an issue or the sum is off (`status: "rejected"`). `document_id` (only when the lines came from a document upload) deletes that upload once the receipt is booked; on `rejected` or `partial` it stays, and an unknown id does not stop the booking (`document_upload.error`).
+- `list_document_uploads()` — the PDFs the user uploaded on the scanner page (`id`, `file_name`, `uploaded_at`, `read_at`: null until read, `first_line`, `pages`, `chars`), newest first.
+- `get_document_upload(id=...)` — the text of one upload, pages under `--- page N ---` separators, and marks it read. Cut at 100 000 characters with `truncated: true`.
 - `get_products(query=...)` — search similar products before proposing a new one; the matches are in `items`.
 - `create_product(...)`, `create_quantity_unit_conversion(...)`, `remove_product_barcode(barcode=...)` — see grocy-product-management.
 
@@ -44,6 +46,16 @@ Each line is an object:
 | `remember_alias` | `false` for generic texts that name no product (see below). |
 
 Pass **every** line of the receipt, skipped ones included, in printed order. The line numbers in the result count from 1 in that order.
+
+## Where the receipt comes from
+
+Read the receipt whichever way you can: a PDF, a photo or pasted text you read yourself. When the user says "I uploaded the receipt", or shares a PDF that does not reach you (some chat clients do not pass attachments on, and you have no way to read one), use the document upload:
+
+1. `list_document_uploads()`. Take the newest upload with `read_at` null; with several unread ones, ask which one is meant by `file_name` and `first_line`. None: ask the user to upload the PDF on the scanner page (*Upload PDF* on its start screen). The server keeps only the text, for 3 days.
+2. `get_document_upload(id=...)`: the text is the PDF's own, see below. Pass its lines through the workflow as usual.
+3. Book with `purchase_receipt(..., document_id=<id>)`, so the upload is deleted and not booked twice. After `rejected` or `partial` it stays for the retry.
+
+The server only extracts text. A scan or photo has no text and is refused on upload: the user sends it to you as a photo.
 
 ## Reading a REWE eBon
 
@@ -142,6 +154,8 @@ Not booked: deposit 0.25, service fee 1.50.
 
 | Situation | Action |
 |---|---|
+| "I uploaded the receipt" | `list_document_uploads` → newest unread → `get_document_upload` → `check_receipt` → `purchase_receipt(document_id=...)` |
+| PDF shared in the chat but it does not reach you | point the user to the scanner page: *Upload PDF* |
 | Receipt shared | read lines → `check_receipt` → `ok`? `purchase_receipt` : ask once |
 | Same text twice on one receipt | pass both lines; assign both if unknown. Two different products for the same text: `remember_alias: false` on one |
 | `issue` mentions tare weight | the product is weighed with its container; `skip: true` and book it with the user by hand |

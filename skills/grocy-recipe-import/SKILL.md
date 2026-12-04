@@ -46,6 +46,15 @@ Load the **grocy-household-profile** skill for: quantity units (to match ingredi
 
 - `get_master_data()` — its `quantity_units` list the available units for ingredient amounts
 
+### Document Uploads
+
+- `list_document_uploads()` — the PDFs the user uploaded on the scanner page (`id`, `file_name`, `uploaded_at`, `read_at`: null until read, `first_line`), newest first.
+- `get_document_upload(id=...)` — the text of one upload, pages under `--- page N ---` separators, and marks it read.
+
+## Workflow: Import from a PDF
+
+Read a recipe PDF the user shares yourself if you can. If it does not reach you (some chat clients do not pass attachments on), or the user says "I uploaded the recipe": call `list_document_uploads()`, take the newest unread upload (with several, ask which one by `file_name` and `first_line`), read it with `get_document_upload(id=...)` and continue as for a recipe text (see "Create from Text/Dictation"). Nothing to read yet: ask the user to upload the PDF on the scanner page (*Upload PDF*). A scan or photo has no text and is refused there: the user sends it as a photo instead. The upload expires after 3 days; there is nothing to delete.
+
 ## Workflow: Import from URL
 
 **Web Import**
