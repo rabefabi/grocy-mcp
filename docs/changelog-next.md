@@ -7,3 +7,7 @@ and move into `CHANGELOG.md` as a version section when the release is cut
 they have an entry: `Added`, `Changed`, `Fixed`, `Removed`, `Internal`.
 
 
+
+### Changed
+
+- **Scanner page**: a camera scan now signals its result instead of a plain beep: one high beep and a green flash for a known product, two rising beeps and amber for a new barcode found in Open Food Facts, a low buzz and red for a barcode found nowhere.

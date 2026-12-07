@@ -51,7 +51,8 @@
   #empty { color: var(--muted); text-align: center; margin: 24px 8px; }
   #flash { position: fixed; inset: 0; background: var(--accent); opacity: 0; pointer-events: none; z-index: 10; }
   #flash.on { animation: flash .5s ease-out; }
-  #flash.unknown { background: var(--warn); }
+  #flash.found { background: var(--warn); }
+  #flash.missing { background: var(--consume); }
   @keyframes flash { from { opacity: .6; } to { opacity: 0; } }
   #toast { position: fixed; left: 12px; right: 12px; top: 12px; z-index: 11; padding: 14px 16px; border-radius: 12px;
     background: #000c; color: #fff; font-size: 1.15rem; font-weight: 600; text-align: center; pointer-events: none;
@@ -269,18 +270,26 @@ function offName(barcode) {
   return o?.status === "found" ? [o.product_name, o.brands, o.quantity].filter(Boolean).join(" · ") : null;
 }
 
-// Look up unknown barcodes in Open Food Facts in the background; re-render when an answer arrives.
+// The Open Food Facts answer for one barcode, asked once and shared by the
+// line's hint and the scan signal; re-renders when it arrives.
+const offAsk = {};  // barcode -> promise of the answer
+function offLookup(barcode) {
+  if (!(barcode in off)) off[barcode] = null;  // looking up
+  return offAsk[barcode] ??= api(`off/${encodeURIComponent(barcode)}`)
+    .catch(() => ({ status: "unavailable" }))
+    .then((o) => {
+      off[barcode] = o;
+      // Ask again only after 5 minutes (the server caches as well).
+      if (o.status === "unavailable") setTimeout(() => { delete off[barcode]; delete offAsk[barcode]; }, 300000);
+      render();
+      return o;
+    });
+}
+
+// Look up unknown barcodes in Open Food Facts in the background.
 async function lookupUnknown() {
   for (const l of session.lines) {
-    if (l.product_name || !l.barcode || l.barcode in off) continue;
-    off[l.barcode] = null;
-    try {
-      const o = await api(`off/${encodeURIComponent(l.barcode)}`);
-      off[l.barcode] = o;
-    } catch { off[l.barcode] = { status: "unavailable" }; }
-    // Ask again only after 5 minutes (the server caches as well).
-    if (off[l.barcode].status === "unavailable") setTimeout(() => delete off[l.barcode], 300000);
-    render();
+    if (!l.product_name && l.barcode) await offLookup(l.barcode);
   }
 }
 
@@ -466,40 +475,40 @@ async function step(line, delta) {
   return send(ident(line), { delta }, line.key);
 }
 
-async function scanned(barcode) {
+// camera: scanned, not typed; only camera scans make a sound.
+async function scanned(barcode, camera) {
   const key = `b:${barcode}`;
   const known = session.lines.find((l) => l.key === key);
-  // Show the scan at once; the server's answer replaces this line when it arrives.
+  let line;
   if (known?.amount != null) {  // entered amount: the server decides (or the dialog must)
-    const line = await step(known, 1);
-    if (line) toast(`${label(line)} → ${qtyText(line)}`);
-    return;
-  }
-  if (known) {
-    known.count += 1;
-    known.pending = true;
+    line = await step(known, 1);
   } else {
-    session.lines.push({ key, barcode, product_name: null, count: 1, amount: null, pending: true });
+    // Show the scan at once; the server's answer replaces this line when it arrives.
+    if (known) {
+      known.count += 1;
+      known.pending = true;
+    } else {
+      session.lines.push({ key, barcode, product_name: null, count: 1, amount: null, pending: true });
+    }
+    render(key);
+    toast(known ? `${label(known)} → ${qtyText(known)}` : `${barcode} …`);
+    line = await send({ barcode }, { delta: 1 }, key);
   }
-  render(key);
-  toast(known ? `${label(known)} → ${qtyText(known)}` : `${barcode} …`);
-  const line = await send({ barcode }, { delta: 1 }, key);
-  if (line) {
-    status(`${label(line)} → ${qtyText(line)}`);
-    toast(`${line.product_name ? "" : "? "}${label(line)} → ${qtyText(line)}`, !line.product_name, !!line.product_name);
-  }
+  if (!line) return;
+  status(`${label(line)} → ${qtyText(line)}`);
+  // One signal once the result is clear: known; new but in Open Food Facts;
+  // or not found there (also when it is unreachable or takes over 3 s).
+  const o = line.product_name ? null : await Promise.race([offLookup(barcode), new Promise((r) => setTimeout(r, 3000))]);
+  signal(line.product_name ? "known" : o?.status === "found" ? "found" : "missing", camera);
+  toast(`${line.product_name ? "" : "? "}${label(line)} → ${qtyText(line)}`);
 }
 
 let toastTimer;
-function toast(text, unknown, quiet) {
+function toast(text) {
   $("toast").textContent = text;
   $("toast").classList.add("on");
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => $("toast").classList.remove("on"), 1500);
-  if (quiet) return;  // only update the text, no second flash
-  const f = $("flash");
-  f.classList.toggle("unknown", !!unknown);
-  f.classList.remove("on"); void f.offsetWidth; f.classList.add("on");
 }
 
 // A message at the bottom with one action (Undo, Show), for a few seconds.
@@ -625,14 +634,34 @@ $("qty").onclose = async () => {
   await send(ident(editing), change, editing.key);
 };
 
+// Scan result: flash colour, and for camera scans tone and vibration.
+// known: one high beep; found (new, in Open Food Facts): two rising beeps;
+// missing: one low, long buzz. Each tone: [Hz, start s, length s].
+const tones = {
+  known: { wave: "sine", vibrate: 60, notes: [[1200, 0, 0.08]] },
+  found: { wave: "sine", vibrate: [60, 60, 60], notes: [[900, 0, 0.08], [1400, 0.11, 0.1]] },
+  missing: { wave: "square", vibrate: 300, notes: [[220, 0, 0.3]] },
+};
 let audio;
-function feedback() {
-  navigator.vibrate?.(60);
+function signal(kind, sound) {
+  const f = $("flash");
+  f.className = kind;
+  void f.offsetWidth;  // restart the animation
+  f.classList.add("on");
+  if (!sound) return;
+  const t = tones[kind];
+  navigator.vibrate?.(t.vibrate);
   try {
     audio ??= new AudioContext();
-    const o = audio.createOscillator(), g = audio.createGain();
-    o.frequency.value = 1200; g.gain.value = 0.1;
-    o.connect(g).connect(audio.destination); o.start(); o.stop(audio.currentTime + 0.08);
+    for (const [hz, at, len] of t.notes) {
+      const o = audio.createOscillator(), g = audio.createGain();
+      o.type = t.wave;
+      o.frequency.value = hz;
+      g.gain.value = t.wave === "square" ? 0.05 : 0.1;
+      o.connect(g).connect(audio.destination);
+      o.start(audio.currentTime + at);
+      o.stop(audio.currentTime + at + len);
+    }
   } catch {}
 }
 // Browsers allow sound only after a tap: create the audio context on the first one.
@@ -694,8 +723,7 @@ async function detectLoop() {
       if (hit && hit.rawValue === candidate.code && Date.now() - candidate.at < 1000) {
         candidate = { code: null, at: 0 };
         pausedUntil = Date.now() + 1500; // one scan per package
-        feedback();
-        await scanned(hit.rawValue);
+        await scanned(hit.rawValue, true);
       } else if (hit) {
         candidate = { code: hit.rawValue, at: Date.now() };
       }

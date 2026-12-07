@@ -99,6 +99,8 @@ The server itself has no client authentication: put it behind a proxy that check
 
 `/scan` on the server is a small page, built for a phone. It opens on the *Scan list* with the camera running; the ☰ menu leads to *Inventory* (counting a storage location) and *Upload PDF*.
 
+**Scan signals.** Each camera scan beeps, vibrates and flashes once its result is clear: one high beep and green for a product Grocy knows; two rising beeps and amber for a new code that Open Food Facts knows; a low buzz and red for a code neither knows (also when Open Food Facts is unreachable).
+
 **Scan list.** Scan products as you use them; scanning a code again counts it up. For an opened package, tap the number and pick ¼, ½ or ¾. Products without a barcode go in the same field by name. Then, per product:
 
 - swipe right to **open** it, swipe left to **consume** it in Grocy, or tap it for the buttons *Consume*, *Open*, *Inventory…*, − / + and *Remove*;
@@ -109,7 +111,7 @@ The bar at the bottom does the same for all products: *Consume*, *Open* or *Inve
 **Inventory.**
 
 1. Pick the location and press Start. Picked the wrong one? *Change* moves the session, scans included.
-2. Scan every package once. A green flash means the product is known, amber means Grocy does not know the barcode yet; the page then shows the Open Food Facts name, and you can add a name hint.
+2. Scan every package once. The page then shows the Open Food Facts name for codes Grocy does not know yet, and you can add a name hint.
 3. Use + and − for several of the same. For an opened package, tap the number and pick ¼, ½ or ¾, or switch to g/ml and type the amount. Products without a barcode are added by name, also names Grocy does not know yet.
 4. An inventory you leave stays open: the menu offers *Continue inventory*. Press Done and ask your assistant to book it. With the `grocy-inventory-count` skill it reads the session (`get_scan_session`), resolves unknown items with you, shows a summary and books after you confirm (`set_stock_amount`).
 
