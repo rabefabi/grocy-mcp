@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.0 – 2026-12-07
+
+### Changed
+
+- **Scanner page**: a camera scan now signals its result instead of a plain beep: one high beep and a green flash for a known product, two rising beeps and amber for a new barcode found in Open Food Facts, a low buzz and red for a barcode found nowhere.
+
 ## 0.6.0 – 2026-12-07
 
 ### Added
