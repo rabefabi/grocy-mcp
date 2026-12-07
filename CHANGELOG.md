@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.0 – 2026-12-07
+
+### Added
+
+- **Scan list**: tap a product's number to enter an opened package as ¼, ½ or ¾ (or any number of packages); consume and open then book that share, and your assistant sees it in `get_scan_list`.
+
+### Fixed
+
+- **Scanner page**: the camera picture no longer freezes after the phone screen was off (Home Assistant Companion app); it starts again when you return to the page.
+
 ## 0.5.0 – 2026-12-07
 
 ### Changed
