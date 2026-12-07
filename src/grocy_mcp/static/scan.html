@@ -38,7 +38,7 @@
   .code .bc { font-family: ui-monospace, monospace; }
   .hint { color: var(--warn); font-size: .85rem; overflow-wrap: anywhere; }
   .hint:empty { display: none; }
-  .badge { min-width: 3ch; text-align: center; font-weight: 700; font-variant-numeric: tabular-nums; padding: 4px 8px;
+  .badge { border: none; min-width: 3ch; text-align: center; font-weight: 700; font-variant-numeric: tabular-nums; padding: 4px 8px;
     border-radius: 999px; background: #8882; }
   .qty { min-width: 4.5ch; text-align: center; font-weight: 700; font-variant-numeric: tabular-nums; padding: 8px 4px; }
   .pm { width: 44px; padding: 8px 0; }
@@ -291,8 +291,8 @@ function hintText(l) {
   const o = off[l.barcode];
   const source = o === undefined || o === null ? "looking up…"
     : o.status === "found" ? `Open Food Facts: ${offName(l.barcode)}`
-    : o.status === "unavailable" ? `Open Food Facts unreachable${listMode ? "" : ": tap to name it"}`
-    : `not in Open Food Facts${listMode ? "" : ": tap to name it"}`;
+    : o.status === "unavailable" ? "Open Food Facts unreachable: tap the number to name it"
+    : "not in Open Food Facts: tap the number to name it";
   return `Not in Grocy · ${source}`;
 }
 const qtyText = (l) => (listMode ? fmt(l.count) : l.amount != null ? `${fmt(l.amount)} ${l.unit_name || ""}`.trim()
@@ -371,15 +371,17 @@ function invRow(l, highlight) {
   return li;
 }
 
-// Scan list: swipe right opens, left consumes; tap shows the buttons.
+// Scan list: swipe right opens, left consumes; tap shows the buttons, the number opened packages.
 function listRow(l, highlight) {
   const li = rowBase(l, highlight);
   const fg = li.querySelector(".fg");
   li.insertAdjacentHTML("afterbegin", `<div class="bg"><span class="l">Open</span><span class="r">Consume</span></div>`);
   if (l.stock_amount) li.querySelector(".code").append(` · ${fmt(l.stock_amount)} ${l.unit_name || ""}`);
-  const badge = document.createElement("span");
+  const badge = document.createElement("button");
   badge.className = "badge";
+  badge.setAttribute("aria-label", "Edit quantity");
   badge.textContent = `×${qtyText(l)}`;
+  badge.onclick = (ev) => { ev.stopPropagation(); openQty(l); };
   li.querySelector(".main").append(badge);
   if (expanded === l.key) {
     const why = unbookable(l);
@@ -572,9 +574,10 @@ function openQty(line) {
   $("labelRow").hidden = !!line.product_name;
   $("labelValue").value = line.label || "";
   $("unitName").textContent = line.unit_name || "";
-  $("unitMode").hidden = !line.unit_name;
+  // The scan list counts packages only (¼, ½, ¾ for an opened one); amounts are for inventories.
+  $("unitMode").hidden = !line.unit_name || listMode;
   // Without a package size, packages cannot be converted: ask for the amount.
-  const mode = line.amount != null || (!line.per_package && line.unit_name) ? "amount" : "count";
+  const mode = !listMode && (line.amount != null || (!line.per_package && line.unit_name)) ? "amount" : "count";
   $("qtyForm").mode.value = mode;
   $("qtyValue").value = line.amount != null ? fmt(line.amount) : mode === "amount" ? "" : fmt(line.count);
   syncMode();
@@ -654,6 +657,8 @@ async function openCamera() {
     detector = new BarcodeDetector({ formats: ["ean_13", "ean_8", "upc_a", "upc_e", "code_128"] });
     stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
     if ($("scan").hidden) return stopCamera();  // left the view while asking for the camera
+    // A track ended by the system (camera taken by another app): reopen while visible.
+    stream.getVideoTracks()[0].onended = () => { stopCamera(); if (!document.hidden && !$("scan").hidden) startCamera(); };
     $("video").srcObject = stream;
     await $("video").play();
     delete $("camera").dataset.off;
@@ -669,6 +674,13 @@ function stopCamera() {
   stream?.getTracks().forEach((t) => t.stop());
   stream = null;
 }
+
+// Android takes the camera away when the screen goes off and the frozen stream
+// does not come back on its own: release it when hidden, open it again when shown.
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) stopCamera();
+  else if (!$("scan").hidden && $("camera").dataset.off !== "1") startCamera();
+});
 
 let candidate = { code: null, at: 0 };
 async function detectLoop() {

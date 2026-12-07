@@ -50,7 +50,7 @@ Each Grocy product has:
 
 - `add_product_barcode(barcode=..., product_name=..., product_id=..., amount=..., unit_name=..., note=..., store_name=...)` — attach a barcode to a product. `amount` is the package size in `unit_name` (default: the product's stock unit); `note` is the brand or variety and lands on stock entries booked with the barcode. All-digit barcodes of 8, 12, 13 or 14 digits must pass the GTIN check digit. `store_name` sets the store the barcode belongs to (an existing one), `""` clears it. On a barcode the product already has, `amount`, `note` and `store_name` update it (`status: "updated"`), e.g. to add the package size later; otherwise it returns `status: "unchanged"`. It returns an error naming `existing_product` if another product has it.
 - `remove_product_barcode(barcode=...)` — remove a barcode from the product that carries it.
-- `get_scan_list(clear=...)` — the **scan list**: products the user scanned or typed on the scanner page without a location, to talk about. `products` (with `count` = times scanned, `barcodes`, and `stock`: total and per location), `unknown_barcodes` (with the cached `openfoodfacts` hint, or null), `unknown_names` (with `candidates`). Reading does not empty it; `clear=True` does.
+- `get_scan_list(clear=...)` — the **scan list**: products the user scanned or typed on the scanner page without a location, to talk about. `products` (with `count` = packages: times scanned, or a fraction such as 1.5 the user entered for an opened one, `barcodes`, and `stock`: total and per location), `unknown_barcodes` (with the cached `openfoodfacts` hint, or null), `unknown_names` (with `candidates`). Reading does not empty it; `clear=True` does.
 
 ### Unit Operations
 

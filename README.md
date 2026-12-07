@@ -99,7 +99,7 @@ The server itself has no client authentication: put it behind a proxy that check
 
 `/scan` on the server is a small page, built for a phone. It opens on the *Scan list* with the camera running; the ☰ menu leads to *Inventory* (counting a storage location) and *Upload PDF*.
 
-**Scan list.** Scan products as you use them; scanning a code again counts it up. Products without a barcode go in the same field by name. Then, per product:
+**Scan list.** Scan products as you use them; scanning a code again counts it up. For an opened package, tap the number and pick ¼, ½ or ¾. Products without a barcode go in the same field by name. Then, per product:
 
 - swipe right to **open** it, swipe left to **consume** it in Grocy, or tap it for the buttons *Consume*, *Open*, *Inventory…*, − / + and *Remove*;
 - *Inventory…* moves it into the open inventory of a location you pick (see below), where your assistant books it.

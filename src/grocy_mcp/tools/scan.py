@@ -281,7 +281,8 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
 
         Returns:
             created_at, products (product_id, product_name, barcodes, count:
-            times scanned, stock {amount: total in the stock unit, unit_name,
+            packages, i.e. times scanned or a fraction the user entered for
+            an opened one, stock {amount: total in the stock unit, unit_name,
             locations [{location_id, location_name, amount}]}),
             unknown_barcodes ({barcode, count, label: the user's name hint,
             openfoodfacts: {status, product_name, brands, quantity} when the
