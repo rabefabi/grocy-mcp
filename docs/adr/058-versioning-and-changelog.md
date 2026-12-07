@@ -44,6 +44,12 @@ or whether they should read what changed first.
 6. **The release procedure is agent instructions, not a script.** It lives in
    the dev skill `.claude/skills/grocy-mcp-build-release/`.
 
+**Amendment (2026-12-07):** Home Assistant shows `CHANGELOG.md` from `main`,
+so an `Unreleased` section appeared in the update dialog before any release.
+Pending entries now go into `docs/changelog-next.md`; `CHANGELOG.md` holds only
+released versions, without preamble, and a release moves the pending entries
+there as the new version section.
+
 ## Alternatives considered
 
 - **Changelog generated from Conventional Commits** (git-cliff, release-please):

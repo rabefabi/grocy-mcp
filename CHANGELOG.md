@@ -1,12 +1,5 @@
 # Changelog
 
-All notable changes to this project are documented here. The format follows
-[Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Until 1.0.0 versions
-read `0.X.Y`: a change in `Y` contains bug fixes only and is safe to install;
-a change in `X` adds features or contains breaking changes, so read it first.
-
-## Unreleased
-
 ## 0.4.0 – 2026-12-04
 
 ### Added

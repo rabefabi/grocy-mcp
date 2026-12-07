@@ -73,7 +73,7 @@ A change that forces an existing MCP client or add-on setup to adapt: a tool or 
 _Avoid_: Incompatible change
 
 **Unreleased**:
-The changelog section collecting user-visible changes made since the last release. A release renames it to the new version.
+The user-visible changes made since the last release, collected in `docs/changelog-next.md`. A release moves them into `CHANGELOG.md` as the new version.
 _Avoid_: Next, pending
 
 **Internal change**:

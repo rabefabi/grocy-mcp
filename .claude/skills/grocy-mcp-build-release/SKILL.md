@@ -4,7 +4,7 @@ description: >
   Internal development skill of this repo. Use when cutting a release of the
   Grocy MCP server, when the user says "release", "bump the version" or
   "cut 0.X", and whenever you add a user-visible change that needs a
-  CHANGELOG.md entry. Not shipped to MCP clients (those skills live in skills/).
+  changelog entry. Not shipped to MCP clients (those skills live in skills/).
 ---
 
 # Grocy MCP: release and changelog
@@ -12,10 +12,12 @@ description: >
 Rules and rationale: [ADR-058](../../../docs/adr/058-versioning-and-changelog.md).
 Vocabulary: [GLOSSARY.md](../../../GLOSSARY.md).
 
-## While developing: keep `Unreleased` current
+## While developing: keep `docs/changelog-next.md` current
 
-For every `feat`, `fix` or breaking change, add a line under `## Unreleased` in
-`CHANGELOG.md` in the **same commit**. Do not wait for the release.
+For every `feat`, `fix` or breaking change, add a line to
+`docs/changelog-next.md` in the **same commit**. Do not wait for the release.
+Never write pending entries into `CHANGELOG.md`: Home Assistant shows that file
+from `main` in its update dialog, before the version changes.
 
 - Sections, in this order: `Added`, `Changed`, `Fixed`, `Removed`, `Internal`.
   Create a section only when it has an entry.
@@ -32,7 +34,7 @@ For every `feat`, `fix` or breaking change, add a line under `## Unreleased` in
 
 Only when the user asks. Work on `main`, clean working tree.
 
-1. **Read** `## Unreleased`. If it is empty, stop: there is nothing to release.
+1. **Read** `docs/changelog-next.md`. If it has no entries, stop: there is nothing to release.
 2. **Pick the version** from the current one in `config.yaml` (`0.X.Y`):
    - anything under `Added`, `Changed` or `Removed` → `0.(X+1).0`
    - only `Fixed` and/or `Internal` → `0.X.(Y+1)`
@@ -41,12 +43,13 @@ Only when the user asks. Work on `main`, clean working tree.
 3. **Check the entries** against `git log vLAST..HEAD` (`vLAST` = latest tag).
    Add user-visible changes that are missing; flag entries that no longer match
    the code.
-4. **Rename** `## Unreleased` to `## X.Y.Z – YYYY-MM-DD` and add a fresh empty
-   `## Unreleased` above it. Nothing else in the entries changes.
+4. **Move** the entries into `CHANGELOG.md` as a new section `## X.Y.Z – YYYY-MM-DD`
+   right below `# Changelog`, sections and wording unchanged, and empty
+   `docs/changelog-next.md` down to its intro.
 5. **Bump the version** to `X.Y.Z` in `config.yaml` and `pyproject.toml`, then
    run `uv lock` so `uv.lock` follows, and `uv sync` so the installed package
    metadata matches. `tests/test_version.py` fails if anything disagrees.
-6. **Commit** `chore(release): vX.Y.Z` with only those files.
+6. **Commit** `chore(release): vX.Y.Z` with only those files (both changelog files included).
 7. **Tag** annotated: `git tag -a vX.Y.Z -m "vX.Y.Z"`.
 8. **Push and publish** only with the user's go-ahead (it is outward-facing):
    `git push && git push origin vX.Y.Z`, then

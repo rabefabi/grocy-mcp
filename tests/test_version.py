@@ -23,10 +23,11 @@ def test_all_version_sources_agree():
     assert config.group(1) == pyproject == lock.group(1) == __version__
 
 
-def test_changelog_has_unreleased_and_current_version():
+def test_changelog_has_current_version_and_no_unreleased():
     changelog = (_ROOT / "CHANGELOG.md").read_text()
 
-    assert "## Unreleased" in changelog
+    assert "Unreleased" not in changelog  # Home Assistant shows the file from main
+    assert (_ROOT / "docs" / "changelog-next.md").exists()
     assert f"## {__version__} " in changelog or f"## {__version__}\n" in changelog
 
 
