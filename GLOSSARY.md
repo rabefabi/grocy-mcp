@@ -41,7 +41,7 @@ The barcodes scanned at one **Location** during an **Inventory**, each with the 
 _Avoid_: Scan batch, queue
 
 **Scan list**:
-The barcodes and typed product names collected on the scanner page without a **Location**, to talk about them with the assistant, each with the number of times it was scanned. Nothing is counted against stock or booked from it. There is one; it stays until the user starts a new one or the assistant clears it.
+The barcodes and typed product names collected on the scanner page without a **Location**, each with the number of times it was scanned. From the page the user consumes or opens its products in Grocy right away (they then leave it) or moves them into the **Scan session** of a **Location**; the rest is there to talk about with the assistant. There is one; it stays until the user starts a new one or the assistant clears it.
 _Avoid_: Merkliste, watch list, basket
 
 ### Documents

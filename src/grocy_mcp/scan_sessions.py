@@ -114,9 +114,8 @@ def scan_list(restart: bool = False) -> dict[str, Any]:
         return current
 
 
-def start_session(location_id: int, location_name: str | None) -> dict[str, Any]:
-    """A new open session for the location; an older one there is dropped."""
-    session = {
+def _new_session(location_id: int, location_name: str | None) -> dict[str, Any]:
+    return {
         "id": uuid.uuid4().hex[:12],
         "location_id": location_id,
         "location_name": location_name,
@@ -124,6 +123,11 @@ def start_session(location_id: int, location_name: str | None) -> dict[str, Any]
         "closed_at": None,
         "lines": {},
     }
+
+
+def start_session(location_id: int, location_name: str | None) -> dict[str, Any]:
+    """A new open session for the location; an older one there is dropped."""
+    session = _new_session(location_id, location_name)
     with _lock:
         sessions = {
             k: s for k, s in _load().items() if s["location_id"] != location_id
@@ -204,6 +208,46 @@ def move_session(
         session["location_id"], session["location_name"] = location_id, location_name
         _save(sessions)
         return session
+
+
+def move_to_inventory(
+    keys: list[str], location_id: int, location_name: str | None
+) -> dict[str, Any]:
+    """Move scan list lines into the location's open session (created if there is
+    none; a closed one there is dropped, as by start_session). Counts add up; a
+    line with an entered amount there keeps that amount."""
+    with _lock:
+        sessions = _load()
+        scans = sessions.get(LIST_ID, {}).get("lines", {})
+        target = next(
+            (s for k, s in sessions.items()
+             if k != LIST_ID and not s.get("closed_at") and s["location_id"] == location_id),
+            None,
+        )
+        if target is None:
+            sessions = {k: s for k, s in sessions.items() if s["location_id"] != location_id}
+            target = _new_session(location_id, location_name)
+            sessions[target["id"]] = target
+        for key in keys:
+            line = scans.pop(key, None)
+            if line is None:
+                continue
+            have = target["lines"].get(key)
+            if have:
+                have["count"] += line["count"]
+            else:
+                target["lines"][key] = {**line, "amount": None}
+        _save(sessions)
+        return target
+
+
+def _ident(raw: dict[str, Any]) -> dict[str, Any]:
+    """update_line's arguments for a stored line (it has one of barcode, product_id, name)."""
+    return {
+        "barcode": str(raw.get("barcode") or ""),
+        "product_id": None if raw.get("product_id") is None else int(raw["product_id"]),
+        "name": str(raw.get("name") or ""),
+    }
 
 
 def close_session(session_id: str) -> dict[str, Any] | None:
@@ -363,6 +407,97 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         """The scan list (a session with ID ``list``); body {"restart": true} empties it."""
         body = await request.json()
         return JSONResponse(_for_page(scan_list(restart=bool(body.get("restart")))))
+
+    @mcp.custom_route("/scan/api/list/book", methods=["POST"])
+    async def scan_list_book(request: Request) -> JSONResponse:
+        """Consume or open scan list lines in Grocy; booked lines leave the list.
+
+        Body: {"action": "consume" | "open", "keys": [...]}. A line is booked with
+        its scans times the package size; lines without a Grocy product or
+        package size are skipped with a reason. Each booked line comes back with
+        its Grocy transaction_id and the stored line, for /list/undo.
+        """
+        body = await request.json()
+        action = body.get("action")
+        if action not in ("consume", "open"):
+            return JSONResponse({"error": "action must be consume or open"}, status_code=400)
+        keys = [str(k) for k in body.get("keys") or []]
+        stored = scan_list()["lines"]
+        lines = {l["key"]: l for l in resolve_lines(client, scan_list())}
+        booked, skipped = [], []
+        for key in keys:
+            line = lines.get(key)
+            if line is None:
+                continue
+            name = line["product_name"] or line["name"] or line["barcode"]
+            if line["product_id"] is None:
+                skipped.append({"key": key, "name": name, "reason": "not in Grocy"})
+                continue
+            if not line["stock_amount"]:
+                skipped.append({"key": key, "name": name, "reason": "package size unknown"})
+                continue
+            try:
+                rows = client.post(
+                    f"/api/stock/products/{line['product_id']}/{action}",
+                    {"amount": line["stock_amount"]},
+                )
+            except Exception as e:
+                skipped.append({"key": key, "name": name, "reason": str(e)})
+                continue
+            rows = rows if isinstance(rows, list) else []
+            booked.append({
+                "key": key,
+                "name": name,
+                "amount": line["stock_amount"],
+                "unit_name": line["unit_name"],
+                "transaction_id": next(
+                    (r.get("transaction_id") for r in rows if r.get("transaction_id")), None
+                ),
+                "line": stored[key],
+            })
+            update_line(LIST_ID, **_ident(stored[key]), remove=True)
+        return JSONResponse(
+            {"list": _for_page(scan_list()), "booked": booked, "skipped": skipped}
+        )
+
+    @mcp.custom_route("/scan/api/list/undo", methods=["POST"])
+    async def scan_list_undo(request: Request) -> JSONResponse:
+        """Undo bookings from /list/book and put their lines back on the list.
+
+        Body: {"items": [{"transaction_id": ..., "line": {...}}]}, as /list/book
+        returned them. A line whose undo fails stays off the list.
+        """
+        body = await request.json()
+        failed = []
+        for item in body.get("items") or []:
+            raw = item.get("line") or {}
+            try:
+                client.post(f"/api/stock/transactions/{item['transaction_id']}/undo", {})
+            except Exception as e:
+                failed.append({"line": raw, "reason": str(e)})
+                continue
+            update_line(LIST_ID, **_ident(raw), delta=float(raw.get("count") or 0))
+        return JSONResponse({"list": _for_page(scan_list()), "failed": failed})
+
+    @mcp.custom_route("/scan/api/list/inventory", methods=["POST"])
+    async def scan_list_inventory(request: Request) -> JSONResponse:
+        """Move scan list lines into the open inventory session of a location.
+
+        Body: {"location_id": ..., "keys": [...]}. Returns the list and the
+        session (id, location_name).
+        """
+        body = await request.json()
+        try:
+            location = client.get(f"/api/objects/locations/{int(body['location_id'])}")
+        except Exception:
+            return JSONResponse({"error": "Unknown location"}, status_code=400)
+        session = move_to_inventory(
+            [str(k) for k in body.get("keys") or []], int(location["id"]), location.get("name")
+        )
+        return JSONResponse({
+            "list": _for_page(scan_list()),
+            "session": {"id": session["id"], "location_name": session["location_name"]},
+        })
 
     @mcp.custom_route("/scan/api/sessions/{session_id}", methods=["GET"])
     async def scan_get(request: Request) -> JSONResponse:

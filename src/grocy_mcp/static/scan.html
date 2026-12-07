@@ -5,95 +5,137 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Grocy scanner</title>
 <style>
-  :root { color-scheme: light dark; --accent: #2e7d32; --warn: #b26a00; --muted: #888; }
+  :root { color-scheme: light dark; --accent: #2e7d32; --warn: #b26a00; --open: #1565c0; --consume: #c62828; --muted: #888; }
   * { box-sizing: border-box; }
-  body { margin: 0; font: 16px/1.4 system-ui, sans-serif; padding: 12px; padding-bottom: 96px; max-width: 640px; margin-inline: auto; }
-  h1 { font-size: 1.2rem; margin: 0 0 12px; }
+  body { margin: 0; font: 16px/1.4 system-ui, sans-serif; padding: 0 12px calc(140px + env(safe-area-inset-bottom)); max-width: 640px; margin-inline: auto; }
   select, input, button { font: inherit; padding: 10px 12px; border-radius: 8px; border: 1px solid #8884; }
   button { cursor: pointer; background: #8881; color: inherit; }
   button.primary { background: var(--accent); color: #fff; border-color: transparent; }
+  button:disabled { opacity: .4; cursor: default; }
   .row { display: flex; gap: 8px; align-items: center; }
-  .row > .grow { flex: 1; min-width: 0; }
-  form.row { margin-top: 8px; }
-  #camera { position: relative; margin: 12px 0; border-radius: 12px; overflow: hidden; background: #000; aspect-ratio: 4 / 3; }
+  .grow { flex: 1; min-width: 0; }
+  #top { position: sticky; top: 0; z-index: 3; background: Canvas; padding-top: 8px; }
+  header { display: flex; gap: 8px; align-items: center; min-height: 44px; }
+  header strong { font-size: 1.1rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #menuBtn { width: 44px; padding: 8px 0; font-size: 1.2rem; }
+  #total { color: var(--muted); font-size: .9rem; white-space: nowrap; }
+  #camera { position: relative; margin: 8px 0 0; border-radius: 12px; overflow: hidden; background: #000; height: min(32vh, 60vw); }
   #camera video { width: 100%; height: 100%; object-fit: cover; display: block; }
-  #camera.hit { outline: 4px solid var(--accent); outline-offset: -4px; }
-  #status { color: var(--muted); margin: 8px 0; min-height: 1.4em; }
-  ul { list-style: none; padding: 0; margin: 12px 0; }
-  li { display: flex; gap: 8px; align-items: center; padding: 8px 0; border-bottom: 1px solid #8883; }
-  li .name { font-weight: 600; overflow-wrap: anywhere; }
-  li .name.unknown { color: var(--warn); }
-  li .code { color: var(--muted); font-size: .85rem; font-family: ui-monospace, monospace; }
-  li .qty { min-width: 4.5ch; text-align: center; font-weight: 700; font-variant-numeric: tabular-nums; padding: 8px 4px; }
-  li .pm { width: 44px; padding: 8px 0; }
-  li.flash { background: #2e7d3222; }
-  li.zero { opacity: .45; }
-  li.pending .qty, li.pending .name { opacity: .55; }
-  li .hint { color: var(--warn); font-size: .85rem; overflow-wrap: anywhere; }
+  #status { color: var(--muted); font-size: .9rem; margin: 6px 0; min-height: 1.3em; }
+  #status:empty { display: none; }
+  form.row { margin: 8px 0; }
+  ul { list-style: none; padding: 0; margin: 8px 0; }
+  #lines li { position: relative; overflow: hidden; border-bottom: 1px solid #8883; }
+  .bg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: space-between; padding: 0 20px;
+    font-weight: 700; color: #fff; background: var(--open); }
+  li[data-dir="consume"] .bg { background: var(--consume); }
+  li[data-dir="open"] .bg .r, li[data-dir="consume"] .bg .l { visibility: hidden; }
+  .fg { position: relative; background: Canvas; padding: 8px 0; touch-action: pan-y; }
+  .main { display: flex; gap: 8px; align-items: center; }
+  .name { font-weight: 600; overflow-wrap: anywhere; }
+  .name.unknown { color: var(--warn); }
+  .code { color: var(--muted); font-size: .85rem; overflow-wrap: anywhere; }
+  .code .bc { font-family: ui-monospace, monospace; }
+  .hint { color: var(--warn); font-size: .85rem; overflow-wrap: anywhere; }
+  .hint:empty { display: none; }
+  .badge { min-width: 3ch; text-align: center; font-weight: 700; font-variant-numeric: tabular-nums; padding: 4px 8px;
+    border-radius: 999px; background: #8882; }
+  .qty { min-width: 4.5ch; text-align: center; font-weight: 700; font-variant-numeric: tabular-nums; padding: 8px 4px; }
+  .pm { width: 44px; padding: 8px 0; }
+  .acts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 8px; }
+  .acts .consume { background: var(--consume); color: #fff; border-color: transparent; }
+  .acts .open { background: var(--open); color: #fff; border-color: transparent; }
+  #lines li.flash .fg { background: color-mix(in srgb, var(--accent) 15%, Canvas); }
+  #lines li.zero .fg { opacity: .45; }
+  #lines li.pending .name, #lines li.pending .badge, #lines li.pending .qty { opacity: .55; }
+  #empty { color: var(--muted); text-align: center; margin: 24px 8px; }
   #flash { position: fixed; inset: 0; background: var(--accent); opacity: 0; pointer-events: none; z-index: 10; }
   #flash.on { animation: flash .5s ease-out; }
   #flash.unknown { background: var(--warn); }
-  @keyframes flash { from { opacity: .7; } to { opacity: 0; } }
+  @keyframes flash { from { opacity: .6; } to { opacity: 0; } }
   #toast { position: fixed; left: 12px; right: 12px; top: 12px; z-index: 11; padding: 14px 16px; border-radius: 12px;
     background: #000c; color: #fff; font-size: 1.15rem; font-weight: 600; text-align: center; pointer-events: none;
     opacity: 0; transition: opacity .3s; }
   #toast.on { opacity: 1; transition: none; }
-  dialog .label { margin-bottom: 12px; }
-  dialog .label input { font-size: 1rem; text-align: left; }
-  dialog .quick span { align-self: center; color: var(--muted); font-size: .85rem; }
+  #snack { position: fixed; left: 12px; right: 12px; bottom: calc(76px + env(safe-area-inset-bottom)); z-index: 5;
+    max-width: 616px; margin-inline: auto; display: flex; gap: 8px; align-items: center; padding: 8px 8px 8px 14px;
+    border-radius: 12px; background: #222; color: #fff; box-shadow: 0 2px 12px #0006; }
+  #snack span { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: .95rem; }
+  #snack button { background: none; border: none; color: #8fd694; font-weight: 700; text-transform: uppercase; }
+  footer { position: fixed; inset: auto 0 0 0; z-index: 4; padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
+    background: Canvas; border-top: 1px solid #8884; }
+  footer .row { max-width: 616px; margin-inline: auto; }
+  footer small { color: var(--muted); }
+  footer .consume { background: var(--consume); color: #fff; border-color: transparent; }
+  footer .open { background: var(--open); color: #fff; border-color: transparent; }
   dialog { border: 1px solid #8886; border-radius: 12px; padding: 16px; width: min(92vw, 420px); background: Canvas; color: CanvasText; }
   dialog h2 { font-size: 1.05rem; margin: 0 0 12px; overflow-wrap: anywhere; }
-  dialog .modes { display: flex; gap: 16px; margin-bottom: 12px; }
-  dialog .quick { display: flex; gap: 8px; margin-bottom: 12px; }
-  dialog .quick button { flex: 1; }
-  dialog input { width: 100%; font-size: 1.3rem; text-align: center; }
   dialog .actions { display: flex; gap: 8px; margin-top: 16px; }
-  dialog .hint { color: var(--muted); font-size: .85rem; margin-top: 6px; min-height: 1.2em; }
-  footer { position: fixed; inset: auto 0 0 0; padding: 12px; background: Canvas; border-top: 1px solid #8884; }
-  footer .row { max-width: 640px; margin-inline: auto; }
-  .menu { display: grid; gap: 12px; margin: 16px 0; }
-  .menu button { padding: 22px 16px; font-size: 1.2rem; font-weight: 600; text-align: left; }
-  .menu small { display: block; font-weight: 400; font-size: .85rem; color: var(--muted); margin-top: 2px; }
-  .menu .primary small { color: #ffffffcc; }
-  #backBtn { margin-bottom: 8px; padding: 10px 16px; }
-  .hint { color: var(--muted); font-size: .9rem; }
-  .about { color: var(--muted); font-size: .8rem; text-align: center; margin-top: 32px; }
+  dialog .hint { color: var(--muted); }
+  #qty .label { margin-bottom: 12px; }
+  #qty .label input { font-size: 1rem; text-align: left; }
+  #qty .modes { display: flex; gap: 16px; margin-bottom: 12px; }
+  #qty .quick { display: flex; gap: 8px; margin-bottom: 12px; }
+  #qty .quick button { flex: 1; }
+  #qty .quick span { align-self: center; color: var(--muted); font-size: .85rem; }
+  #qtyValue { width: 100%; font-size: 1.3rem; text-align: center; }
+  #qtyHint { font-size: .85rem; margin-top: 6px; min-height: 1.2em; }
+  #invDlg select { width: 100%; }
+  #drawer { margin: 0; height: 100dvh; max-height: none; width: min(82vw, 320px); border: none; border-radius: 0 16px 16px 0;
+    padding: 16px 12px calc(16px + env(safe-area-inset-bottom)); }
+  #drawer::backdrop { background: #0006; }
+  #drawer nav { display: grid; gap: 4px; }
+  #drawer nav button { text-align: left; padding: 14px 12px; border: none; background: none; font-size: 1.05rem; }
+  #drawer nav button.current { background: #8882; font-weight: 600; }
+  #drawer nav button:focus:not(:focus-visible) { outline: none; }
+  #drawer nav small { display: block; color: var(--muted); font-size: .8rem; }
+  #drawer hr { border: none; border-top: 1px solid #8884; margin: 8px 0; }
+  .about { color: var(--muted); font-size: .8rem; margin-top: 16px; padding: 0 12px; }
   .about a { color: inherit; }
+  section > h2 { font-size: 1.1rem; margin: 8px 0 12px; }
+  .bigbtn { width: 100%; padding: 18px; font-size: 1.1rem; }
   #moveRow { margin-top: 8px; }
-  #docList li { align-items: flex-start; cursor: pointer; }
+  #docList li { display: flex; gap: 8px; align-items: flex-start; padding: 8px 0; border-bottom: 1px solid #8883; cursor: pointer; }
   #docList .meta { color: var(--muted); font-size: .85rem; overflow-wrap: anywhere; }
-  #docList .grow { flex: 1; min-width: 0; }
-  #docStatus { margin-top: 6px; min-height: 1.2em; }
   #docList .rm { flex: none; width: 44px; padding: 8px 0; }
+  #docStatus { margin-top: 6px; min-height: 1.2em; }
   #docPreview { white-space: pre-wrap; overflow-wrap: anywhere; font: .85rem/1.35 ui-monospace, monospace; background: #8881;
     border-radius: 8px; padding: 10px; margin: 8px 0; max-height: 40vh; overflow: auto; }
-  body:not(.list) #lines li .rm, body.list #changeBtn { display: none; }
   [hidden] { display: none !important; }
 </style>
 </head>
 <body>
 <div id="flash"></div>
 <div id="toast"></div>
-<h1>Grocy scanner</h1>
 
-<button id="backBtn" hidden>‹ Back</button>
-
-<section id="home">
-  <div class="menu">
-    <button id="scanBtn" class="primary">Scan barcodes</button>
-    <button id="docBtn">Upload PDF</button>
+<div id="top">
+  <header>
+    <button id="menuBtn" aria-label="Menu">☰</button>
+    <strong id="title" class="grow">Scan list</strong>
+    <span id="total"></span>
+    <button id="changeBtn" hidden>Change</button>
+  </header>
+  <div id="moveRow" class="row" hidden>
+    <select id="moveTo" class="grow" aria-label="Move scans to location"></select>
+    <button id="moveBtn" class="primary">Move</button>
+    <button id="moveCancel">Cancel</button>
   </div>
-</section>
+  <div id="camera" hidden><video id="video" playsinline muted></video></div>
+  <div id="status"></div>
+</div>
 
-<section id="choose" hidden>
-  <div class="menu">
-    <button id="listBtn">Scan list<small>No location. Scan products to talk about them with your assistant.</small></button>
-    <button id="invBtn" class="primary">Inventory<small>Count what is in one location.</small></button>
-  </div>
-  <p class="hint">The camera needs Chrome on Android; elsewhere, type the barcode digits.</p>
+<section id="scan" hidden>
+  <form id="manual" class="row">
+    <input id="code" class="grow" list="products" autocomplete="off" enterkeyhint="done" placeholder="Barcode or product name">
+    <button>Add</button>
+  </form>
+  <datalist id="products"></datalist>
+  <ul id="lines"></ul>
+  <p id="empty" hidden>Scan a barcode. Swipe a product right to open it, left to consume it, or tap it for more.</p>
 </section>
 
 <section id="pick" hidden>
+  <h2>Inventory</h2>
   <p class="hint">Pick the location you are counting, then scan every package once. Tap a number for an opened package.</p>
   <div class="row">
     <select id="location" class="grow" aria-label="Location"></select>
@@ -101,50 +143,62 @@
   </div>
 </section>
 
+<section id="done" hidden>
+  <p><strong>Finished.</strong> Tell your assistant you are done scanning <span id="doneLoc"></span>; it will show you a summary before booking anything.</p>
+  <div class="row">
+    <button id="againBtn" class="grow">Another location</button>
+    <button id="toListBtn" class="primary grow">Scan list</button>
+  </div>
+</section>
+
 <section id="docs" hidden>
+  <h2>Upload PDF</h2>
   <p class="hint">Your assistant reads the text of the PDF; the file itself is not kept.</p>
-  <button id="uploadBtn" class="primary" style="width:100%;padding:18px;font-size:1.1rem">Upload PDF</button>
+  <button id="uploadBtn" class="primary bigbtn">Choose PDF</button>
   <input id="docFile" type="file" accept="application/pdf,.pdf" hidden>
   <div id="docStatus" class="hint"></div>
   <pre id="docPreview" hidden></pre>
   <ul id="docList"></ul>
 </section>
 
-<section id="scan" hidden>
-  <div class="row"><strong id="locName" class="grow"></strong><span id="total"></span><button id="changeBtn">Change</button></div>
-  <div id="moveRow" class="row" hidden>
-    <select id="moveTo" class="grow" aria-label="Move scans to location"></select>
-    <button id="moveBtn" class="primary">Move</button>
-    <button id="moveCancel">Cancel</button>
-  </div>
-  <div id="camera"><video id="video" playsinline muted></video></div>
-  <div id="status"></div>
-  <form id="manual" class="row">
-    <input id="code" class="grow" inputmode="numeric" autocomplete="off" placeholder="Type a barcode">
-    <button>Add</button>
-  </form>
-  <form id="byName" class="row">
-    <input id="productName" class="grow" list="products" autocomplete="off" placeholder="Product without barcode (any name)">
-    <button>Add</button>
-  </form>
-  <datalist id="products"></datalist>
-  <ul id="lines"></ul>
-</section>
-
-<section id="done" hidden>
-  <p><strong>Finished.</strong> Tell your assistant you are done scanning <span id="doneLoc"></span>; it will show you a summary before booking anything.</p>
-  <button id="againBtn" class="primary">Scan another location</button>
-</section>
-
-<p class="about">grocy-mcp __VERSION__ · <a href="https://github.com/rabefabi/grocy-mcp#scanner-page" target="_blank" rel="noopener">Help &amp; source</a><span id="newTab" hidden> · <a target="_blank">Open in new tab</a></span></p>
+<div id="snack" hidden><span></span><button></button></div>
 
 <footer id="footer" hidden>
-  <div class="row">
+  <div class="row" id="allRow">
+    <small>All:</small>
+    <button id="allConsume" class="consume grow">Consume</button>
+    <button id="allOpen" class="open grow">Open</button>
+    <button id="allInv" class="grow">Inventory…</button>
+  </div>
+  <div class="row" id="invRow">
     <button id="doneBtn" class="primary grow">Done</button>
-    <button id="newListBtn" class="grow" hidden>New list</button>
-    <button id="leaveBtn" class="primary grow" hidden>Close</button>
   </div>
 </footer>
+
+<dialog id="drawer">
+  <nav>
+    <button data-go="">Scan list<small>Scan, then consume, open or count</small></button>
+    <button id="resumeBtn" data-go="scan" hidden></button>
+    <button data-go="pick">Inventory<small>Count what is in one location</small></button>
+    <button data-go="docs">Upload PDF<small>Receipts, recipes for your assistant</small></button>
+    <hr>
+    <button id="newListBtn">Empty the scan list</button>
+  </nav>
+  <p class="about">grocy-mcp __VERSION__ · <a href="https://github.com/rabefabi/grocy-mcp#scanner-page" target="_blank" rel="noopener">Help &amp; source</a><span id="newTab" hidden> · <a target="_blank">Open in new tab</a></span></p>
+</dialog>
+
+<dialog id="invDlg">
+  <form method="dialog">
+    <h2 id="invTitle"></h2>
+    <select id="invLoc" aria-label="Location"></select>
+    <p class="hint">The scans move to the open inventory of this location. Finish it there with Done.</p>
+    <div class="actions">
+      <span class="grow"></span>
+      <button value="cancel">Cancel</button>
+      <button value="ok" class="primary">Move</button>
+    </div>
+  </form>
+</dialog>
 
 <dialog id="qty">
   <form method="dialog" id="qtyForm">
@@ -166,7 +220,7 @@
     <div class="hint" id="qtyHint"></div>
     <div class="actions">
       <button type="button" id="qtyRemove">Remove</button>
-      <span class="grow" style="flex:1"></span>
+      <span class="grow"></span>
       <button type="button" id="qtyCancel">Cancel</button>
       <button value="ok" class="primary">OK</button>
     </div>
@@ -178,12 +232,14 @@
 // its path (/scan -> /scan/api/), so a path prefix in front of /scan needs no change.
 const base = location.pathname.replace(/\/?$/, "/") + "api/";
 const $ = (id) => document.getElementById(id);
-let session = null, finished = false, listMode = false, detector = null, stream = null, pausedUntil = 0, products = [], editing = null;
+// session: the one shown; list: the scan list; inv: the open inventory session.
+let session = null, list = null, inv = null, finished = false, listMode = true;
+let detector = null, stream = null, pausedUntil = 0, products = [], editing = null, expanded = null;
 const off = {};  // barcode -> Open Food Facts hint, fetched once per barcode
 // In a frame (Home Assistant sidebar panel) the camera may be blocked: offer the same page as a tab.
 const framed = window.top !== window.self;
 $("newTab").hidden = !framed;
-$("newTab").firstElementChild.href = location.href;
+$("newTab").firstElementChild.href = location.href.replace(/#.*$/, "");
 
 async function api(path, body) {
   const res = await fetch(base + path, body === undefined ? {} : {
@@ -194,12 +250,19 @@ async function api(path, body) {
   return data;
 }
 
+function setSession(s) {
+  session = s;
+  if (s.id === "list") list = s; else inv = s;
+}
+
 const fmt = (n) => Number(n).toLocaleString(undefined, { maximumFractionDigits: 2 });
 const parse = (s) => Number(String(s).trim().replace(",", "."));
 // The line's key decides how the server finds it again (a typed name keeps its name).
 const ident = (l) => (l.key.startsWith("b:") ? { barcode: l.barcode }
   : l.key.startsWith("n:") ? { name: l.name } : { product_id: Number(l.key.slice(2)) });
 const label = (l) => l.product_name || l.name || l.label || offName(l.barcode) || (l.pending ? "Looking up…" : "Unknown barcode");
+// Consume and open book scans × package size: a Grocy product with a known size.
+const unbookable = (l) => (!l.product_id ? "not in Grocy yet" : !l.stock_amount ? "package size unknown" : "");
 
 function offName(barcode) {
   const o = off[barcode];
@@ -237,65 +300,157 @@ const qtyText = (l) => (listMode ? fmt(l.count) : l.amount != null ? `${fmt(l.am
 
 function status(text) { $("status").textContent = text; }
 
-const views = ["home", "choose", "pick", "scan", "done", "docs"];
-const backTo = { choose: "home", pick: "choose", scan: "choose", done: "home", docs: "home" };
-// One hash per view, so the browser back button walks the same path as the Back button.
-function go(name) {
-  const hash = name === "home" ? "" : name;
+// One hash per view, so the browser back button works: "" is the scan list, "scan" the inventory.
+const views = ["scan", "pick", "done", "docs"];
+function go(hash) {
   if (location.hash.slice(1) === hash) route(); else location.hash = hash;
 }
 function route() {
-  let name = location.hash.slice(1) || "home";
-  if (!views.includes(name) || (name === "scan" && !session) || (name === "done" && !finished)) name = name === "scan" ? "choose" : "home";
-  show(name);
-  if (name === "scan") { if (!stream) startCamera(); } else stopCamera();
+  let name = location.hash.slice(1);
+  if (name === "scan" && !inv) name = "pick";
+  if (name === "done" && !finished) name = "";
+  if (name && !views.includes(name)) name = "";
+  listMode = name === "";
+  if (listMode) setSession(list);
+  else if (name === "scan") setSession(inv);
+  show(listMode ? "scan" : name);
+  $("title").textContent = listMode ? "Scan list" : name === "scan" ? inv.location_name
+    : name === "pick" ? "Inventory" : name === "docs" ? "Upload PDF" : "Inventory";
+  if (!$("scan").hidden) { render(); lookupUnknown(); if (!stream) startCamera(); } else stopCamera();
   if (name === "docs") loadDocs();
 }
 window.onhashchange = route;
-$("backBtn").onclick = () => go(backTo[views.find((v) => !$(v).hidden)]);
 
 function show(name) {
   for (const id of views) $(id).hidden = id !== name;
-  $("backBtn").hidden = name === "home";
-  $("footer").hidden = name !== "scan";
-  document.body.classList.toggle("list", listMode && name === "scan");
-  $("doneBtn").hidden = listMode;
-  $("newListBtn").hidden = $("leaveBtn").hidden = !listMode;
+  const scanning = name === "scan";
+  $("camera").hidden = !scanning || $("camera").dataset.off === "1";
+  $("status").hidden = !scanning;
+  $("footer").hidden = !scanning;
+  $("allRow").hidden = !listMode;
+  $("invRow").hidden = listMode;
+  $("changeBtn").hidden = !scanning || listMode;
+  $("moveRow").hidden = true;
+  $("total").hidden = !scanning;
+  if (!scanning) hideSnack();
 }
 
+let swiping = false, renderLater = false;
 function render(highlight) {
-  $("locName").textContent = listMode ? "Scan list" : session.location_name;
+  if (!session || $("scan").hidden) return;
+  if (swiping) { renderLater = true; return; }  // do not pull a line from under the finger
   $("total").textContent = session.lines.length ? `${session.lines.length} products` : "";
-  $("lines").replaceChildren(...[...session.lines].reverse().map((l) => {
-    const li = document.createElement("li");
-    const zero = !(l.amount != null ? l.amount : l.count);
-    li.className = [l.key === highlight && "flash", zero && "zero", l.pending && "pending"].filter(Boolean).join(" ");
-    li.innerHTML = `<div class="grow"><div class="name"></div><div class="code"></div><div class="hint"></div></div>
-      <button class="pm" aria-label="Minus one">−</button><button class="qty" aria-label="Edit quantity"></button><button class="pm" aria-label="Plus one">+</button><button class="pm rm" aria-label="Remove">✕</button>`;
-    const name = li.querySelector(".name");
-    name.textContent = label(l);
-    name.classList.toggle("unknown", !l.product_name);
-    li.querySelector(".code").textContent = l.barcode || "no barcode";
-    li.querySelector(".hint").textContent = hintText(l);
-    li.querySelector(".qty").textContent = qtyText(l);
-    const [minus, qty, plus, rm] = li.querySelectorAll("button");
-    minus.onclick = () => step(l, -1);
-    plus.onclick = () => step(l, 1);
-    qty.onclick = () => listMode || openQty(l);  // the scan list only counts scans
-    rm.onclick = () => send(ident(l), { remove: true }, l.key);
-    return li;
-  }));
+  $("empty").hidden = !!session.lines.length || !listMode;
+  for (const b of ["allConsume", "allOpen", "allInv"]) $(b).disabled = !session.lines.length;
+  $("lines").replaceChildren(...[...session.lines].reverse().map((l) => (listMode ? listRow : invRow)(l, highlight)));
+}
+
+function rowBase(l, highlight) {
+  const li = document.createElement("li");
+  const zero = !(l.amount != null ? l.amount : l.count);
+  li.className = [l.key === highlight && "flash", zero && "zero", l.pending && "pending"].filter(Boolean).join(" ");
+  li.innerHTML = `<div class="fg"><div class="main"><div class="grow"><div class="name"></div><div class="code"></div><div class="hint"></div></div></div></div>`;
+  const name = li.querySelector(".name");
+  name.textContent = label(l);
+  name.classList.toggle("unknown", !l.product_name);
+  li.querySelector(".code").textContent = l.barcode || "no barcode";
+  li.querySelector(".hint").textContent = hintText(l);
+  return li;
+}
+
+// Inventory: − count +, tap the count for opened packages or an amount.
+function invRow(l, highlight) {
+  const li = rowBase(l, highlight);
+  const main = li.querySelector(".main");
+  main.insertAdjacentHTML("beforeend", `<button class="pm" aria-label="Minus one">−</button><button class="qty" aria-label="Edit quantity"></button><button class="pm" aria-label="Plus one">+</button>`);
+  const [minus, qty, plus] = main.querySelectorAll("button");
+  qty.textContent = qtyText(l);
+  minus.onclick = () => step(l, -1);
+  plus.onclick = () => step(l, 1);
+  qty.onclick = () => openQty(l);
+  return li;
+}
+
+// Scan list: swipe right opens, left consumes; tap shows the buttons.
+function listRow(l, highlight) {
+  const li = rowBase(l, highlight);
+  const fg = li.querySelector(".fg");
+  li.insertAdjacentHTML("afterbegin", `<div class="bg"><span class="l">Open</span><span class="r">Consume</span></div>`);
+  if (l.stock_amount) li.querySelector(".code").append(` · ${fmt(l.stock_amount)} ${l.unit_name || ""}`);
+  const badge = document.createElement("span");
+  badge.className = "badge";
+  badge.textContent = `×${qtyText(l)}`;
+  li.querySelector(".main").append(badge);
+  if (expanded === l.key) {
+    const why = unbookable(l);
+    fg.insertAdjacentHTML("beforeend", `<div class="acts">
+      <button class="consume">Consume</button><button class="open">Open</button><button class="inv">Inventory…</button>
+      <button class="minus" aria-label="Minus one">−</button><button class="plus" aria-label="Plus one">+</button><button class="rm">Remove</button></div>`);
+    const q = (c) => fg.querySelector(`.acts .${c}`);
+    q("consume").disabled = q("open").disabled = !!why;
+    if (why) li.querySelector(".hint").textContent ||= `Consume and open: ${why}`;
+    q("consume").onclick = () => book("consume", [l]);
+    q("open").onclick = () => book("open", [l]);
+    q("inv").onclick = () => askInventory([l]);
+    q("minus").onclick = () => step(l, -1);
+    q("plus").onclick = () => step(l, 1);
+    q("rm").onclick = () => { expanded = null; send(ident(l), { remove: true }, l.key); };
+  }
+  li.querySelector(".main").onclick = () => { if (!li.dataset.swiped) { expanded = expanded === l.key ? null : l.key; render(); } };
+  swipeable(li, fg, l);
+  return li;
+}
+
+// Horizontal drags move the line; vertical ones scroll the page (touch-action: pan-y).
+function swipeable(li, fg, l) {
+  let x0 = null, y0 = 0, dx = 0, horizontal = null, pointer = null;
+  fg.addEventListener("pointerdown", (e) => {
+    if (e.target.closest("button") || e.button > 0) return;
+    x0 = e.clientX; y0 = e.clientY; dx = 0; horizontal = null; pointer = e.pointerId;
+  });
+  fg.addEventListener("pointermove", (e) => {
+    if (x0 === null || e.pointerId !== pointer) return;
+    const mx = e.clientX - x0, my = e.clientY - y0;
+    if (horizontal === null) {
+      if (Math.abs(mx) < 10 && Math.abs(my) < 10) return;
+      horizontal = Math.abs(mx) > Math.abs(my);
+      if (!horizontal) { x0 = null; return; }
+      fg.setPointerCapture(pointer);
+      swiping = true;
+    }
+    dx = mx;
+    li.dataset.dir = dx > 0 ? "open" : "consume";
+    fg.style.transform = `translateX(${dx}px)`;
+  });
+  const end = () => {
+    if (x0 === null) return;
+    x0 = null;
+    if (!horizontal) return;
+    li.dataset.swiped = "1";  // the click that follows is no tap
+    setTimeout(() => delete li.dataset.swiped, 50);
+    const action = dx > 0 ? "open" : "consume", far = Math.abs(dx) > li.offsetWidth * 0.33, why = unbookable(l);
+    fg.style.transition = "transform .2s";
+    fg.style.transform = far && !why ? `translateX(${Math.sign(dx) * li.offsetWidth}px)` : "";
+    if (far && why) status(`${label(l)}: cannot ${action}, ${why}. Tap it for Inventory.`);
+    setTimeout(() => {
+      swiping = false;
+      if (far && !why) book(action, [l]);
+      else if (renderLater) { renderLater = false; render(); }
+    }, 200);
+  };
+  fg.addEventListener("pointerup", end);
+  fg.addEventListener("pointercancel", end);
 }
 
 async function send(target, change, key) {
   try {
-    session = await api(`sessions/${session.id}/lines`, { ...target, ...change });
+    setSession(await api(`sessions/${session.id}/lines`, { ...target, ...change }));
     render(key);
     lookupUnknown();
     return session.lines.find((l) => l.key === key);
   } catch (e) {
     status(`Error: ${e.message}`);
-    try { session = await api(`sessions/${session.id}`); render(); } catch {}  // drop optimistic changes
+    try { setSession(await api(`sessions/${session.id}`)); render(); } catch {}  // drop optimistic changes
   }
 }
 
@@ -328,7 +483,7 @@ async function scanned(barcode) {
   toast(known ? `${label(known)} → ${qtyText(known)}` : `${barcode} …`);
   const line = await send({ barcode }, { delta: 1 }, key);
   if (line) {
-    status(`${label(line)} ${barcode} → ${qtyText(line)}`);
+    status(`${label(line)} → ${qtyText(line)}`);
     toast(`${line.product_name ? "" : "? "}${label(line)} → ${qtyText(line)}`, !line.product_name, !!line.product_name);
   }
 }
@@ -344,6 +499,71 @@ function toast(text, unknown, quiet) {
   f.classList.toggle("unknown", !!unknown);
   f.classList.remove("on"); void f.offsetWidth; f.classList.add("on");
 }
+
+// A message at the bottom with one action (Undo, Show), for a few seconds.
+let snackTimer;
+function snack(text, actionLabel, action) {
+  $("snack").firstElementChild.textContent = text;
+  const btn = $("snack").lastElementChild;
+  btn.textContent = actionLabel;
+  btn.onclick = () => { hideSnack(); action(); };
+  $("snack").hidden = false;
+  clearTimeout(snackTimer);
+  snackTimer = setTimeout(hideSnack, 8000);
+}
+function hideSnack() { $("snack").hidden = true; }
+
+const names = (items) => (items.length > 2 ? `${items.length} products` : items.map((i) => i.name).join(", "));
+
+// Consume or open in Grocy; booked lines leave the list, Undo brings both back.
+async function book(action, lines) {
+  expanded = null;
+  try {
+    const r = await api("list/book", { action, keys: lines.map((l) => l.key) });
+    setSession(r.list);
+    render();
+    status(r.skipped.length ? `Not booked: ${r.skipped.map((s) => `${s.name} (${s.reason})`).join("; ")}` : "");
+    if (r.booked.length) {
+      snack(`${action === "consume" ? "Consumed" : "Opened"}: ${names(r.booked)}`, "Undo", () => undo(r.booked));
+    }
+  } catch (e) { status(`Error: ${e.message}`); render(); }
+}
+
+async function undo(items) {
+  try {
+    const r = await api("list/undo", { items });
+    setSession(r.list);
+    render();
+    status(r.failed.length ? `Undo failed: ${r.failed.map((f) => f.reason).join("; ")}` : "Undone");
+  } catch (e) { status(`Error: ${e.message}`); }
+}
+
+// Inventory: move scans into the open inventory session of a location.
+let invLines = [];
+function askInventory(lines) {
+  invLines = lines;
+  $("invTitle").textContent = lines.length === 1 ? `${label(lines[0])} to inventory` : `${lines.length} products to inventory`;
+  if (inv && !inv.closed_at) $("invLoc").value = String(inv.location_id);
+  $("invDlg").returnValue = "";
+  $("invDlg").showModal();
+}
+$("invDlg").onclose = async () => {
+  if ($("invDlg").returnValue !== "ok") return;
+  expanded = null;
+  try {
+    const r = await api("list/inventory", { location_id: Number($("invLoc").value), keys: invLines.map((l) => l.key) });
+    setSession(r.list);
+    render();
+    localStorage.setItem("scanSession", r.session.id);
+    inv = null;  // loaded fresh when shown
+    snack(`Moved to inventory ${r.session.location_name}: ${names(invLines.map((l) => ({ name: label(l) })))}`, "Show",
+      () => resumeInventory(r.session.id));
+  } catch (e) { status(`Error: ${e.message}`); }
+};
+
+$("allConsume").onclick = () => confirm(`Consume all ${session.lines.length} products in Grocy?`) && book("consume", session.lines);
+$("allOpen").onclick = () => confirm(`Open all ${session.lines.length} products in Grocy?`) && book("open", session.lines);
+$("allInv").onclick = () => askInventory(session.lines);
 
 function openQty(line) {
   editing = line;
@@ -412,6 +632,8 @@ function feedback() {
     o.connect(g).connect(audio.destination); o.start(); o.stop(audio.currentTime + 0.08);
   } catch {}
 }
+// Browsers allow sound only after a tap: create the audio context on the first one.
+document.addEventListener("pointerdown", () => { try { audio ??= new AudioContext(); audio.resume(); } catch {} }, { once: true });
 
 let starting = false;
 async function startCamera() {
@@ -419,23 +641,26 @@ async function startCamera() {
   starting = true;
   try { await openCamera(); } finally { starting = false; }
 }
+function cameraOff(text) {
+  $("camera").dataset.off = "1";
+  $("camera").hidden = true;
+  status(text);
+}
 async function openCamera() {
   if (!("BarcodeDetector" in window)) {
-    $("camera").hidden = true;
-    status("This browser cannot read barcodes from the camera (Chrome on Android can). Type the codes below.");
-    return;
+    return cameraOff("This browser cannot read barcodes from the camera (Chrome on Android can). Type the codes below.");
   }
   try {
     detector = new BarcodeDetector({ formats: ["ean_13", "ean_8", "upc_a", "upc_e", "code_128"] });
     stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
+    if ($("scan").hidden) return stopCamera();  // left the view while asking for the camera
     $("video").srcObject = stream;
     await $("video").play();
+    delete $("camera").dataset.off;
     $("camera").hidden = false;
-    status("Hold one barcode at a time in front of the camera.");
     requestAnimationFrame(detectLoop);
   } catch (e) {
-    $("camera").hidden = true;
-    status(`Camera unavailable (${e.message}). Type the codes below${framed ? " or open the page in a new tab" : ""}.`);
+    cameraOff(`Camera unavailable (${e.message}). Type the codes below${framed ? " or open the page in a new tab" : ""}.`);
     if (framed) $("status").append(" ", $("newTab").firstElementChild.cloneNode(true));
   }
 }
@@ -449,7 +674,7 @@ let candidate = { code: null, at: 0 };
 async function detectLoop() {
   if (!stream) return;
   const video = $("video");
-  if (Date.now() >= pausedUntil && !$("qty").open && video.readyState >= 2) {
+  if (Date.now() >= pausedUntil && !document.querySelector("dialog[open]") && video.readyState >= 2) {
     try {
       const [hit] = await detector.detect(video);
       // Accept a code only when two reads in a row agree: a single misread
@@ -467,40 +692,13 @@ async function detectLoop() {
   setTimeout(() => requestAnimationFrame(detectLoop), 150);
 }
 
-async function begin(s) {
-  session = s;
-  listMode = s.id === "list";
-  localStorage.setItem("scanSession", s.id);
-  finished = false;
-  render();
-  lookupUnknown();
-  document.addEventListener("click", unlockAudio, { once: true });  // resumed session: first tap
-  go("scan");
-}
-
-// Browsers allow sound only after a tap: create the audio context here.
-function unlockAudio() {
-  try { audio ??= new AudioContext(); audio.resume(); } catch {}
-}
-
-$("startBtn").onclick = async () => {
-  unlockAudio();
-  try { await begin(await api("sessions", { location_id: Number($("location").value) })); }
-  catch (e) { alert(e.message); }
-};
-
-$("manual").onsubmit = (ev) => {
+// One field for both: digits are a barcode, anything else a product name.
+$("manual").onsubmit = async (ev) => {
   ev.preventDefault();
-  const code = $("code").value.trim();
-  if (code) scanned(code);
+  const typed = $("code").value.trim().replace(/\s+/g, " ");
   $("code").value = "";
-};
-
-$("byName").onsubmit = async (ev) => {
-  ev.preventDefault();
-  const typed = $("productName").value.trim().replace(/\s+/g, " ");
   if (!typed) return;
-  $("productName").value = "";
+  if (/^\d{6,14}$/.test(typed)) return scanned(typed);
   // A Grocy product if the name matches one, otherwise a line with the typed name.
   const product = products.find((p) => (p.name || "").toLowerCase() === typed.toLowerCase());
   const key = product ? `p:${product.id}` : `n:${typed.toLowerCase()}`;
@@ -510,53 +708,80 @@ $("byName").onsubmit = async (ev) => {
   if (line && !listMode) openQty(line);
 };
 
-$("doneBtn").onclick = async () => {
-  if (!confirm(`Finish scanning ${session.location_name}?`)) return;
+$("startBtn").onclick = async () => {
   try {
-    session = await api(`sessions/${session.id}/close`, {});
+    inv = await api("sessions", { location_id: Number($("location").value) });
+    localStorage.setItem("scanSession", inv.id);
+    go("scan");
+  } catch (e) { alert(e.message); }
+};
+
+async function resumeInventory(id) {
+  try {
+    const s = await api(`sessions/${id}`);
+    if (s.closed_at) throw new Error("closed");
+    inv = s;
+    go("scan");
+  } catch { localStorage.removeItem("scanSession"); go("pick"); }
+}
+
+$("doneBtn").onclick = async () => {
+  if (!confirm(`Finish scanning ${inv.location_name}?`)) return;
+  try {
+    const s = await api(`sessions/${inv.id}/close`, {});
     localStorage.removeItem("scanSession");
-    $("doneLoc").textContent = session.location_name;
+    $("doneLoc").textContent = s.location_name;
     finished = true;
-    session = null;
+    inv = null;
     go("done");
   } catch (e) { status(`Error: ${e.message}`); }
 };
-
-$("scanBtn").onclick = () => go("choose");
-$("invBtn").onclick = () => go("pick");
 $("againBtn").onclick = () => go("pick");
+$("toListBtn").onclick = () => go("");
 
-$("listBtn").onclick = async () => {
-  unlockAudio();
-  try { await begin(await api("list", {})); }
-  catch (e) { alert(e.message); }
+// Menu
+$("menuBtn").onclick = async () => {
+  const here = location.hash.slice(1);
+  for (const b of $("drawer").querySelectorAll("nav [data-go]")) b.classList.toggle("current", b.dataset.go === here);
+  const id = localStorage.getItem("scanSession");
+  $("resumeBtn").hidden = true;
+  $("drawer").showModal();
+  if (!id) return;
+  try {
+    const s = inv?.id === id ? inv : await api(`sessions/${id}`);
+    if (s.closed_at) return;
+    $("resumeBtn").innerHTML = `Continue inventory<small></small>`;
+    $("resumeBtn").lastChild.textContent = `${s.location_name} · ${s.lines.length} products`;
+    $("resumeBtn").hidden = false;
+  } catch {}
+};
+$("drawer").onclick = (ev) => { if (ev.target === $("drawer")) $("drawer").close(); };  // tap on the backdrop
+for (const b of $("drawer").querySelectorAll("nav [data-go]")) b.onclick = () => {
+  $("drawer").close();
+  if (b === $("resumeBtn")) return resumeInventory(localStorage.getItem("scanSession"));
+  go(b.dataset.go);
 };
 $("newListBtn").onclick = async () => {
-  if (!confirm("Start a new scan list? The current one is emptied.")) return;
-  try { session = await api("list", { restart: true }); render(); status("New scan list"); }
+  $("drawer").close();
+  if (!confirm("Empty the scan list? Nothing is booked.")) return;
+  try { list = await api("list", { restart: true }); go(""); status("New scan list"); }
   catch (e) { status(`Error: ${e.message}`); }
-};
-// The list stays on the server for the assistant; this only leaves the page.
-$("leaveBtn").onclick = () => {
-  localStorage.removeItem("scanSession");
-  listMode = false;
-  session = null;
-  go("choose");
 };
 
 // Wrong location picked: move the open session, scans included.
 $("changeBtn").onclick = () => {
   $("moveTo").replaceChildren(...[...$("location").options].map((o) => new Option(o.text, o.value)));
-  $("moveTo").value = String(session.location_id);
+  $("moveTo").value = String(inv.location_id);
   $("moveRow").hidden = false;
 };
 $("moveCancel").onclick = () => { $("moveRow").hidden = true; };
 $("moveBtn").onclick = async () => {
   try {
-    session = await api(`sessions/${session.id}/location`, { location_id: Number($("moveTo").value) });
+    setSession(await api(`sessions/${inv.id}/location`, { location_id: Number($("moveTo").value) }));
     $("moveRow").hidden = true;
+    $("title").textContent = inv.location_name;
     render();
-    status(`Moved to ${session.location_name}`);
+    status(`Moved to ${inv.location_name}`);
   } catch (e) { status(`Error: ${e.message}`); }
 };
 
@@ -578,7 +803,7 @@ async function loadDocs() {
       const text = document.createElement("div");
       text.className = "grow";
       const first = document.createElement("div");
-      first.className = "first name";
+      first.className = "name";
       first.textContent = d.first_line || d.file_name;
       const meta = document.createElement("div");
       meta.className = "meta";
@@ -607,7 +832,6 @@ function showPreview(text) {
   $("docPreview").textContent = text;
   $("docPreview").hidden = false;
 }
-$("docBtn").onclick = () => go("docs");
 $("uploadBtn").onclick = () => $("docFile").click();
 $("docFile").onchange = async () => {
   const file = $("docFile").files[0];
@@ -628,22 +852,24 @@ $("docFile").onchange = async () => {
   } catch (e) { docMessage(e.message); }
 };
 
+// Start: the scan list with the camera on; an inventory in progress is in the menu.
 (async () => {
   try {
-    const [locations, productList] = await Promise.all([api("locations"), api("products")]);
+    const [locations, productList, scans] = await Promise.all([api("locations"), api("products"), api("list", {})]);
     products = productList;
-    $("location").replaceChildren(...locations.map((l) => new Option(l.name, l.id)));
+    list = scans;
+    const options = () => locations.map((l) => new Option(l.name, l.id));
+    $("location").replaceChildren(...options());
+    $("invLoc").replaceChildren(...options());
     $("products").replaceChildren(...products.map((p) => new Option(p.name)));
-    const resume = localStorage.getItem("scanSession");
-    if (resume) {
-      try {
-        const s = await api(`sessions/${resume}`);
-        if (!s.closed_at) return begin(s);
-      } catch {}
-      localStorage.removeItem("scanSession");
-    }
+    const id = localStorage.getItem("scanSession");
+    if (location.hash === "#scan" && id) return resumeInventory(id);
     route();
-  } catch (e) { $("home").textContent = `Cannot reach the server: ${e.message}`; route(); }
+  } catch (e) {
+    show("docs");
+    $("title").textContent = "Grocy scanner";
+    docMessage(`Cannot reach the server: ${e.message}`);
+  }
 })();
 </script>
 </body>

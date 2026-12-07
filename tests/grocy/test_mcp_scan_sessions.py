@@ -278,6 +278,63 @@ class TestScanList:
                 api_delete(f"/api/objects/products/{pid}")
 
 
+    @pytest.mark.asyncio
+    async def test_scan_list_consume_open_undo_and_move_to_inventory(
+        self, scan_api, call_tool, api_get, api_delete, create_product_api, name_factory, two_locations
+    ):
+        loc, _ = two_locations
+        name = name_factory("list book")
+        code, unknown = f"TEST-{time.time_ns()}", f"UNKNOWN-{time.time_ns()}"
+        product_ids: list[int] = []
+        stock = lambda: float(api_get(f"/api/stock/products/{product_ids[0]}")["stock_amount"])  # noqa: E731
+        try:
+            product_ids.append(int(create_product_api(name)["id"]))
+            added = await call_tool("add_product_barcode", barcode=code, product_id=product_ids[0])
+            assert added.get("status") == "success", added
+            purchase = await call_tool(
+                "purchase_product", product_id=product_ids[0], amount=5.0, location_id=int(loc["id"])
+            )
+            assert purchase.get("status") == "success", purchase
+
+            await _post(scan_api, "list", {"restart": True})
+            for barcode in (code, code, unknown):
+                await _post(scan_api, "sessions/list/lines", {"barcode": barcode, "delta": 1})
+
+            # Consume: two scans, two packages; the line leaves the list, the unknown one is skipped.
+            done = await _post(scan_api, "list/book", {"action": "consume", "keys": [f"b:{code}", f"b:{unknown}"]})
+            [booked] = done["booked"]
+            assert (booked["key"], booked["amount"], bool(booked["transaction_id"])) == (f"b:{code}", 2.0, True)
+            assert [s["key"] for s in done["skipped"]] == [f"b:{unknown}"]
+            assert [l["key"] for l in done["list"]["lines"]] == [f"b:{unknown}"]
+            assert stock() == 3.0
+
+            # Undo puts the stock and the line back.
+            undone = await _post(scan_api, "list/undo", {"items": [booked]})
+            assert undone["failed"] == []
+            assert {l["key"]: l["count"] for l in undone["list"]["lines"]} == {f"b:{unknown}": 1, f"b:{code}": 2}
+            assert stock() == 5.0
+
+            # Open marks the packages opened.
+            opened = await _post(scan_api, "list/book", {"action": "open", "keys": [f"b:{code}"]})
+            assert [b["key"] for b in opened["booked"]] == [f"b:{code}"]
+            assert float(api_get(f"/api/stock/products/{product_ids[0]}")["stock_amount_opened"]) == 2.0
+            await _post(scan_api, "list/undo", {"items": opened["booked"]})
+
+            # Inventory: the lines move into the location's open session; scans add up there.
+            sid = (await _post(scan_api, "sessions", {"location_id": int(loc["id"])}))["id"]
+            await _post(scan_api, f"sessions/{sid}/lines", {"barcode": code, "delta": 1})
+            moved = await _post(
+                scan_api, "list/inventory", {"location_id": int(loc["id"]), "keys": [f"b:{code}", f"b:{unknown}"]}
+            )
+            assert moved["list"]["lines"] == []
+            assert moved["session"] == {"id": sid, "location_name": loc["name"]}
+            session = (await scan_api.get(f"sessions/{sid}")).json()
+            assert {l["key"]: l["count"] for l in session["lines"]} == {f"b:{code}": 3, f"b:{unknown}": 1}
+        finally:
+            for pid in product_ids:
+                api_delete(f"/api/objects/products/{pid}")
+
+
 class TestPackageSize:
     @pytest.mark.asyncio
     async def test_no_package_size_for_products_bought_by_measure(

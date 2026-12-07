@@ -108,8 +108,8 @@ With option A, use `http://<your-ha-ip>:8001/mcp` and leave out `headers`.
 
 ## Scanner in the sidebar
 
-The add-on serves its scanner page (*Scan barcodes*: counting a storage location, or the scan
-list for talking about products with your assistant; see the
+The add-on serves its scanner page (the scan list: scan, then consume, open or count
+products; inventory of a storage location; see the
 [README](https://github.com/rabefabi/grocy-mcp#scanner-page)) as a Home
 Assistant panel. Turn on **Show in sidebar** on the add-on's info page; the
 entry is called *Grocy Scanner*. It goes through Home Assistant's login
@@ -119,11 +119,11 @@ too.
 The camera needs Chrome on Android (other browsers can type the barcode
 digits) and Home Assistant opened over **HTTPS**; over plain `http://` the
 browser blocks it. If the camera stays off in the panel, tap *Open in new tab*
-at the bottom of the page: it opens the same page outside the panel frame.
+in the ☰ menu: it opens the same page outside the panel frame.
 Scan sessions and the scan list are kept in the add-on's `/data` and survive
 restarts and updates.
 
-The same page uploads PDFs for your assistant: press **Upload PDF** on its start screen (a receipt,
+The same page uploads PDFs for your assistant: choose **Upload PDF** in its ☰ menu (a receipt,
 a recipe; text PDFs up to 10 MB). The add-on keeps only the text, for 3 days,
 in `/data`; your assistant reads it with `list_document_uploads` and
 `get_document_upload`. See the
