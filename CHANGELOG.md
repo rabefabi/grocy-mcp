@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.10.0 – 2026-12-08
+
+### Added
+
+- Scanner page: − and + next to a product's quantity change it by one whole package; an opened fraction stays (1½ → 2½).
+
 ## 0.9.0 – 2026-12-08
 
 ### Added
