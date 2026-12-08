@@ -112,7 +112,9 @@ The add-on serves its scanner page (the scan list: scan, then consume, open or c
 products; inventory of a storage location; see the
 [README](https://github.com/rabefabi/grocy-mcp#scanner-page)) as a Home
 Assistant panel. Turn on **Show in sidebar** on the add-on's info page; the
-entry is called *Grocy Scanner*. It goes through Home Assistant's login
+entry is called *Grocy Scanner* and every Home Assistant user sees it, not
+only admins; each user can hide it in their sidebar settings. Every user books
+in Grocy through the add-on's API token. It goes through Home Assistant's login
 (Ingress), so it needs no published port, and it works in the Companion app
 too.
 
