@@ -42,5 +42,5 @@ schema:
   grocy_api_token: str
   log_level: list(debug|info|warning|error)
 
-# /data/state (created by run.sh) keeps the scan sessions and the scan list.
+# /data/state (created by run.sh) keeps the scan list.
 # No other HA directory mounts needed; this add-on only talks to Grocy's HTTP API

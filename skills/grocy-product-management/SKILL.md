@@ -10,6 +10,7 @@ description: >
   "add goat cheese to my products", "create a new product", "look up
   nutritional info for X", "scan this barcode", sends a photo of a barcode,
   says "look at my scans" / "schau dir meine Scans an" (the scan list),
+  wants to change a product's unit or delete a duplicate product,
   or discusses product database management. For tracking stock of existing
   products, use grocy-inventory-management instead.
 ---
@@ -45,12 +46,14 @@ Each Grocy product has:
 
 - `create_product(name=..., location_name=..., location_id=..., qu_id_stock=..., qu_id_purchase=..., qu_id_consume=..., qu_stock_name=..., qu_purchase_name=..., qu_consume_name=..., default_best_before_days=..., calories=..., product_group_id=..., parent_product_name=..., parent_product_id=..., description=..., min_stock_amount=..., purchase_to_stock_factor=...)` — create a new product. Most parameters are optional with sensible defaults. When the purchase unit differs from the stock unit, pass `purchase_to_stock_factor` (stock units per purchase unit, e.g. 750 for a 750 g pack stocked in g): without it Grocy sets 1 purchase unit = 1 stock unit, and the result lists that in `warnings`. Same for a differing consume unit: correct the 1:1 conversion named in `warnings` with `create_quantity_unit_conversion`.
 - `update_product(product_id=..., name=..., description=..., location_id=..., location_name=..., parent_product_name=..., parent_product_id=..., default_best_before_days=..., calories=..., product_group_id=..., min_stock_amount=..., move_on_open=..., default_consume_location_name=..., default_consume_location_id=..., default_best_before_days_after_open=...)` — update an existing product. Only provided fields are sent to Grocy. `move_on_open=True` with a default consume location moves opened stock there (e.g. pantry → fridge).
+- `update_product(product_id=..., qu_stock_name=..., qu_purchase_name=..., qu_consume_name=..., qu_id_stock=..., qu_id_purchase=..., qu_id_consume=..., purchase_to_stock_factor=...)` — change the units, by name or ID, as in `create_product`. The stock unit changes only while the product has no stock: otherwise the error says how much is where; book it to 0, change the unit, book it again in the new unit. Purchase and consume units that were the old stock unit follow the new one. A product that was ever in stock also needs a conversion between the old and the new stock unit first (the error says so): ask the size, e.g. `create_quantity_unit_conversion(product_name="Pickled radish", from_unit_name="jar", to_unit_name="g", factor=300)`, then change the unit.
+- `delete_product(product_name=..., product_id=..., force=...)` — delete a product, e.g. a duplicate. Refused while it has stock (the error says how much and where). Refused while recipes, shopping list or meal plan entries or child products use it (`references`); ask the user, then `force=True` deletes it anyway and Grocy removes those entries with it. Grocy cannot restore a deleted product.
 
 ### Barcode Operations
 
 - `add_product_barcode(barcode=..., product_name=..., product_id=..., amount=..., unit_name=..., note=..., store_name=...)` — attach a barcode to a product. `amount` is the package size in `unit_name` (default: the product's stock unit); `note` is the brand or variety and lands on stock entries booked with the barcode. All-digit barcodes of 8, 12, 13 or 14 digits must pass the GTIN check digit. `store_name` sets the store the barcode belongs to (an existing one), `""` clears it. On a barcode the product already has, `amount`, `note` and `store_name` update it (`status: "updated"`), e.g. to add the package size later; otherwise it returns `status: "unchanged"`. It returns an error naming `existing_product` if another product has it.
 - `remove_product_barcode(barcode=...)` — remove a barcode from the product that carries it.
-- `get_scan_list(clear=...)` — the **scan list**: products the user scanned or typed on the scanner page without a location, to talk about. `products` (with `count` = packages: times scanned, or a fraction such as 1.5 the user entered for an opened one, `barcodes`, and `stock`: total and per location), `unknown_barcodes` (with the cached `openfoodfacts` hint, or null), `unknown_names` (with `candidates`). Reading does not empty it; `clear=True` does.
+- `get_scan_list(clear=...)` — the **scan list**: products the user scanned or typed on the scanner page without a location, to talk about. `products` (with `count` = packages: times scanned, or a fraction such as 1.5 the user entered for an opened one, `barcodes`, and `stock`: total and per location), `unknown_barcodes` (with the cached `openfoodfacts` hint, or null), `unknown_names` (with `candidates`). Reading does not empty it; `clear=True` empties an empty or booked list, `clear=True, force=True` drops products still on it (only after the user agreed).
 
 ### Unit Operations
 
@@ -77,7 +80,7 @@ Agent: get_products(query="goat cheese")
 
 If found: "Goat cheese already exists in your product list. Did you want to add it to your stock instead?"
 
-If not found, search for **similar** products before creating anything: singular and plural, synonyms and other languages, a shorter name ("cheese"), fresh ↔ dried (thyme ↔ dried thyme), puree ↔ the raw product, other syrups or nuts that do the same job. Run a few `get_products(query=...)` calls with the main word. If something fits, propose it: "You have Dried thyme — use that instead (about 1/3 of the fresh amount)?" Create a new product only when the user wants it or nothing fits. Duplicate products split stock and barcodes and are hard to merge later.
+If not found, search for **similar** products before creating anything: singular and plural, synonyms and other names in the user's language (Möhren ↔ Karotten, Gouda ↔ Käsescheiben), the generic form (Gouda → Käse), other languages, a shorter name ("cheese"), fresh ↔ dried (thyme ↔ dried thyme), puree ↔ the raw product, other syrups or nuts that do the same job. Run a few `get_products(query=...)` calls with the main word. If no search finds anything, list the products of the target location (`get_stock(location_name=...)`, or page `get_products(limit=50)` and look at `location_name`) and check them for the same thing under another name. If something fits, propose it: "You have Dried thyme — use that instead (about 1/3 of the fresh amount)?" Create a new product only when the user wants it or nothing fits. Duplicate products split stock and barcodes and are hard to merge later.
 
 ### Step 2: Gather Information
 
@@ -95,6 +98,8 @@ Agent: lookup_product_openfoodfacts(query="goat cheese")
 ```
 
 If found, offer to use the nutritional data (calories, etc.).
+
+Never take a package size from OpenFoodFacts for multi-packs (eggs, yoghurt, cans in a tray) without asking: its `quantity` is often one item or something else entirely (a pack of 10 eggs listed as "3"). Ask how many are in the pack.
 
 ### Step 4: Create the Product
 
@@ -166,8 +171,8 @@ The user scanned products on the scanner page (*Scan list*, its start screen; no
 
 1. **Fetch.** `get_scan_list()`. Empty: ask them to scan on the page first.
 2. **Talk about them.** Name each product with its stock (`stock.locations`) and work through unknown barcodes and names as in the Barcode Conversation above (`openfoodfacts` set: no new lookup needed; `candidates` for typed names). "Put these together" usually means one product for several barcodes (see Merging a Duplicate) or moving stock into one location (`transfer_product`).
-3. **Nothing is booked by default.** The list is no inventory and no purchase. The user consumes and opens products on the page itself (they then leave the list), so what is still on it was not booked there. Change products and barcodes as agreed; book stock only on an explicit request ("I just bought these", "move them to the pantry").
-4. **Clear when done.** Ask whether to empty the list; on yes, `get_scan_list(clear=True)`. Otherwise it stays for the next conversation.
+3. **Nothing is booked by default.** The list is no purchase, and it becomes an inventory only when the user says so ("that is the fridge"): then use grocy-inventory-count (`book_scan_list_as_inventory`). The user consumes and opens products on the page itself (they then leave the list), so what is still on it was not booked there. Change products and barcodes as agreed; book stock only on an explicit request ("I just bought these", "move them to the pantry").
+4. **Clear when done.** Ask whether to empty the list; on yes, `get_scan_list(clear=True, force=True)`. Otherwise it stays for the next conversation.
 
 ## How Detailed to Track
 
@@ -184,7 +189,7 @@ This section is the rule for units and product cuts; other skills refer to it.
 - **No second unit "for information".** One conversion to the unit recipes use is enough: a jar of sauce gets g, not g and ml.
 - **Don't guess.** If a package size is unknown, ask the user, or settle it with the first receipt (all such questions in one message, see grocy-receipt-import). Never leave Grocy's 1:1 placeholder or an invented factor in place.
 
-The tools cannot change the stock unit of an existing product. If one is tracked too finely or too coarsely, tell the user (it is changed in Grocy itself) instead of creating a second product.
+If an existing product is tracked in the wrong unit (mustard in ml instead of g, home-made pickles in g instead of jars), change it with `update_product(qu_stock_name=...)` instead of creating a second product; see `update_product` above for the stock condition.
 
 ### One Product, a Parent with Children, or Separate Products
 
@@ -216,13 +221,14 @@ When unsure, start with one product: making a variety a child later is cheap, me
 
 ### Merging a Duplicate
 
-There is no tool to delete or merge products. Move what hangs on the duplicate to the product you keep, then ask the user to delete the duplicate in Grocy (that also deletes its stock journal):
+There is no tool to merge products. Move what hangs on the duplicate to the product you keep, then delete the duplicate:
 
 1. `get_products(query=..., details=True)` for both: barcodes, conversions, parent.
 2. Barcodes: `remove_product_barcode`, then `add_product_barcode` on the kept product with the package size and note.
 3. Recipe ingredients: find them with `get_recipes(details=True)`, then `remove_recipe_ingredient` and `add_recipe_ingredients` with the kept product.
 4. Stock: `get_stock(product_name=...)`, `consume_product` on the duplicate, `purchase_product(best_before_date=...)` on the kept one, in its stock unit.
 5. Minimum stock (`update_product(min_stock_amount=...)`) and shopping list items to the kept product.
+6. `delete_product(product_name=...)` on the duplicate, once the user agreed. It refuses while stock or references remain and names them.
 
 ## Quantity Unit Handling
 
@@ -273,7 +279,9 @@ Use the household profile to suggest defaults:
 | "Scan barcode 123..." / photo of a barcode | `get_products(barcode="...")` → if unknown `lookup_product_openfoodfacts(barcode="...")` + similar products → `add_product_barcode()` |
 | "What is this barcode?" | `get_products(barcode="...")` |
 | "Remove this barcode" | `remove_product_barcode(barcode="...")` |
-| "Look at my scans" | `get_scan_list()` → talk, book nothing unasked → ask, then `get_scan_list(clear=True)` |
+| "Count X in jars, not grams" | `update_product(product_id=..., qu_stock_name="jar")` (no stock, see above) |
+| "Delete the duplicate X" | move barcodes, recipes, stock → `delete_product(product_name="...")` |
+| "Look at my scans" | `get_scan_list()` → talk, book nothing unasked → ask, then `get_scan_list(clear=True, force=True)` |
 | "What units are available?" | `get_master_data()` → `quantity_units` |
 | "What locations exist?" | `get_master_data()` → `locations` |
 
@@ -354,7 +362,7 @@ If barcode or query returns no results:
 ## Integration with Other Skills
 
 - **grocy-inventory-management**: After creating product, add stock there
-- **grocy-inventory-count**: Barcodes scanned on the scanner page during an inventory
+- **grocy-inventory-count**: The scan list booked as the inventory of one location
 - **grocy-recipe-import**: May need to create products for recipe ingredients
 - **grocy-shopping-list**: Products must exist before adding to shopping list
 - **grocy-household-profile**: Provides default locations, units, groups

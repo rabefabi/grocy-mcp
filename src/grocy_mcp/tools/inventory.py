@@ -13,7 +13,6 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, Field
 
-from .. import scan_sessions
 from ..utils.annotations import READ_ONLY, WRITE
 from ..utils.resolve import (
     int_or_none,
@@ -246,6 +245,108 @@ def _plan_count(
     if item.opened is not None:
         opened = item.opened if item.amount == 0 else item.opened * target / item.amount
     return {"product": product, "target": target, "current": current, "opened": opened}
+
+
+def set_stock_amounts(
+    client: GrocyClient,
+    items: list[StockCount],
+    location_name: str = "",
+    location_id: int | None = None,
+) -> dict[str, Any]:
+    """set_stock_amount (see there); book_scan_list_as_inventory books through it too."""
+    resolved_location = resolve_object(
+        client,
+        "locations",
+        location_name,
+        location_id,
+        entity_label="location",
+        required=True,
+        reject_low_confidence=True,
+    )
+    if not resolved_location["ok"]:
+        return resolution_error(resolved_location)
+    loc_id = int(resolved_location["id"])
+    location = client.get(f"/api/objects/locations/{loc_id}")
+    if not items:
+        return {"error": "items must not be empty"}
+    entries = client.get(f"/api/stock/locations/{loc_id}/entries")
+    plans = [_plan_count(client, entries, item) for item in items]
+    issues = [
+        {"item": i, **p} for i, p in enumerate(plans, 1) if "product" not in p
+    ]
+    seen: dict[int, int] = {}
+    for i, p in enumerate(plans, 1):
+        if "product" in p:
+            pid = int(p["product"]["id"])
+            if pid in seen:
+                issues.append(
+                    {"item": i, "error": f"Same product as item {seen[pid]}; "
+                     "count each product once (sum the amounts)"}
+                )
+            seen[pid] = i
+    if issues:
+        return {
+            "status": "rejected",
+            "error": "Nothing booked: fix the items with an error first",
+            "items": issues,
+        }
+
+    unit_names = names_by_id(client.get("/api/objects/quantity_units"))
+    booked: list[dict[str, Any]] = []
+    for i, p in enumerate(plans, 1):
+        product = p["product"]
+        pid = int(product["id"])
+        change = round(p["target"] - p["current"], 6)
+        try:
+            if change > 0:
+                client.post(
+                    f"/api/stock/products/{pid}/add",
+                    {
+                        "amount": change,
+                        "location_id": loc_id,
+                        "transaction_type": "inventory-correction",
+                    },
+                )
+            elif change < 0:
+                client.post(
+                    f"/api/stock/products/{pid}/consume",
+                    {"amount": -change, "location_id": loc_id},
+                )
+        except Exception as e:
+            log.error("Failed to set stock of product %s: %s", pid, e)
+            return {
+                "status": "partial",
+                "error": f"Item {i} ({product.get('name')}): {e}",
+                "location": {"id": loc_id, "name": location.get("name")},
+                "items": booked,
+                "not_booked": list(range(i, len(plans) + 1)),
+            }
+        # The amount is booked; a failing opened mark only gets a note.
+        note = None
+        if p["opened"] is not None:
+            try:
+                note = _set_opened(client, product, loc_id, p["opened"])
+            except Exception as e:
+                log.error("Failed to mark product %s as opened: %s", pid, e)
+                note = f"opened not marked: {e}"
+        booked.append(
+            {
+                "item": i,
+                "product_id": pid,
+                "product_name": product.get("name"),
+                "before": p["current"],
+                "after": p["target"],
+                "change": change,
+                "unit_name": unit_names.get(product.get("qu_id_stock")),
+                **({"opened": p["opened"]} if p["opened"] is not None and not note else {}),
+                **({"note": note} if note else {}),
+            }
+        )
+    return {
+        "status": "booked",
+        "location": {"id": loc_id, "name": location.get("name")},
+        "items": booked,
+    }
 
 
 def register(mcp: FastMCP, client: GrocyClient) -> None:
@@ -637,7 +738,6 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         items: list[StockCount],
         location_name: str = "",
         location_id: int | None = None,
-        scan_session_id: str = "",
     ) -> dict[str, Any]:
         """
         Set the stock of products in one location to the counted amounts.
@@ -646,7 +746,9 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         Grocy's stock there is corrected to match. Only that location
         changes; stock of the same product elsewhere stays. Books nothing
         unless every item resolves to a product (and its unit converts);
-        then returns status "rejected" with the issue per item.
+        then returns status "rejected" with the issue per item. When the
+        user scanned the location onto the scan list, use
+        book_scan_list_as_inventory instead.
 
         A higher count is booked as an inventory correction into the
         location, with the product's default best-before date. A lower count
@@ -661,10 +763,6 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             location_name: Storage location name (e.g., "Fridge")
             location_id: Storage location ID; if given with location_name,
                          both must name the same location
-            scan_session_id: The scan session these counts come from
-                             (get_scan_session). It is deleted once every
-                             item is booked, so its counts cannot be booked
-                             again over later consumption.
 
         Returns:
             status: "booked", "rejected" (nothing booked; items with an
@@ -673,111 +771,5 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             location {id, name}; items (item, product_id, product_name,
             before, after, change, unit_name, opened; amounts in the
             product's stock unit; note when the opened mark was left alone).
-            scan_session_deleted when scan_session_id was given.
         """
-        resolved_location = resolve_object(
-            client,
-            "locations",
-            location_name,
-            location_id,
-            entity_label="location",
-            required=True,
-            reject_low_confidence=True,
-        )
-        if not resolved_location["ok"]:
-            return resolution_error(resolved_location)
-        loc_id = int(resolved_location["id"])
-        location = client.get(f"/api/objects/locations/{loc_id}")
-        if not items:
-            return {"error": "items must not be empty"}
-        if scan_session_id:
-            session = scan_sessions.get_session(scan_session_id)
-            if session is None:
-                return {"error": f"No scan session {scan_session_id}; it may be booked already"}
-            if int(session["location_id"]) != loc_id:
-                return {
-                    "error": f"Scan session {scan_session_id} belongs to location "
-                    f"'{session.get('location_name')}', not '{location.get('name')}'"
-                }
-
-        entries = client.get(f"/api/stock/locations/{loc_id}/entries")
-        plans = [_plan_count(client, entries, item) for item in items]
-        issues = [
-            {"item": i, **p} for i, p in enumerate(plans, 1) if "product" not in p
-        ]
-        seen: dict[int, int] = {}
-        for i, p in enumerate(plans, 1):
-            if "product" in p:
-                pid = int(p["product"]["id"])
-                if pid in seen:
-                    issues.append(
-                        {"item": i, "error": f"Same product as item {seen[pid]}; "
-                         "count each product once (sum the amounts)"}
-                    )
-                seen[pid] = i
-        if issues:
-            return {
-                "status": "rejected",
-                "error": "Nothing booked: fix the items with an error first",
-                "items": issues,
-            }
-
-        unit_names = names_by_id(client.get("/api/objects/quantity_units"))
-        booked: list[dict[str, Any]] = []
-        for i, p in enumerate(plans, 1):
-            product = p["product"]
-            pid = int(product["id"])
-            change = round(p["target"] - p["current"], 6)
-            try:
-                if change > 0:
-                    client.post(
-                        f"/api/stock/products/{pid}/add",
-                        {
-                            "amount": change,
-                            "location_id": loc_id,
-                            "transaction_type": "inventory-correction",
-                        },
-                    )
-                elif change < 0:
-                    client.post(
-                        f"/api/stock/products/{pid}/consume",
-                        {"amount": -change, "location_id": loc_id},
-                    )
-            except Exception as e:
-                log.error("Failed to set stock of product %s: %s", pid, e)
-                return {
-                    "status": "partial",
-                    "error": f"Item {i} ({product.get('name')}): {e}",
-                    "location": {"id": loc_id, "name": location.get("name")},
-                    "items": booked,
-                    "not_booked": list(range(i, len(plans) + 1)),
-                }
-            # The amount is booked; a failing opened mark only gets a note.
-            note = None
-            if p["opened"] is not None:
-                try:
-                    note = _set_opened(client, product, loc_id, p["opened"])
-                except Exception as e:
-                    log.error("Failed to mark product %s as opened: %s", pid, e)
-                    note = f"opened not marked: {e}"
-            booked.append(
-                {
-                    "item": i,
-                    "product_id": pid,
-                    "product_name": product.get("name"),
-                    "before": p["current"],
-                    "after": p["target"],
-                    "change": change,
-                    "unit_name": unit_names.get(product.get("qu_id_stock")),
-                    **({"opened": p["opened"]} if p["opened"] is not None and not note else {}),
-                    **({"note": note} if note else {}),
-                }
-            )
-        response: dict[str, Any] = {
-            "status": "booked",
-            "location": {"id": loc_id, "name": location.get("name")},
-            "items": booked,
-        }
-        if scan_session_id:
-            response["scan_session_deleted"] = scan_sessions.delete_session(scan_session_id)
-        return response
+        return set_stock_amounts(client, items, location_name, location_id)

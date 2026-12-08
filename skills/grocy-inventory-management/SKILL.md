@@ -9,7 +9,7 @@ description: >
   user says "I just went shopping", "what's in my fridge", "what's expiring",
   "I used the milk", "I opened the yogurt", "I moved the chicken to the
   fridge", or discusses any stock management. For counting a location
-  (inventory, scanner page, "done scanning"), use grocy-inventory-count. When the user has a receipt
+  (inventory, "the scan list is the fridge", "I scanned the pantry"), use grocy-inventory-count. When the user has a receipt
   (eBon, PDF or photo of a receipt), use grocy-receipt-import instead.
   For creating new products, use the grocy-product-management skill instead.
   For recipe-related searches, use the grocy-recipe-discovery skill.
@@ -53,7 +53,8 @@ All interactions with Grocy go through MCP tools — never call raw API endpoint
 - `open_product(product_name=..., product_id=..., amount=...)` — mark a product as opened. Triggers the "days after open" countdown if configured on the product.
 - `transfer_product(product_name=..., product_id=..., amount=..., from_location=..., to_location=...)` — move stock from one location to another (locations by name or ID). Use it when the user moves food, e.g. from the freezer to the fridge to thaw; don't consume and re-purchase, which would lose the original dates.
 
-- `set_stock_amount(items=[...], location_name=...)` — set the stock of products in one location to counted amounts (an inventory). Workflow in **grocy-inventory-count**.
+- `set_stock_amount(items=[...], location_name=...)` — set the stock of products in one location to counted amounts (an inventory by dictation). Workflow in **grocy-inventory-count**.
+- `book_scan_list_as_inventory(location_name=..., confirm=False)` — book the scan list as the inventory of one location (preview first). Workflow in **grocy-inventory-count**.
 
 ### Lookups
 
@@ -171,7 +172,7 @@ Check the amount in the source location first with `get_stock(product_name=..., 
 
 ## Workflow: Inventory
 
-When the user tells you what *is there* rather than what they used or bought ("only 2 cans left", "let's count the pantry", "done scanning"), use **grocy-inventory-count**: it sets the stock with `set_stock_amount`, not with `consume_product`/`purchase_product`.
+When the user tells you what *is there* rather than what they used or bought ("only 2 cans left", "let's count the pantry", "the scan list is the fridge"), use **grocy-inventory-count**: it sets the stock with `book_scan_list_as_inventory` or `set_stock_amount`, not with `consume_product`/`purchase_product`.
 
 ## Known Limitations
 
@@ -217,7 +218,7 @@ get_stock(status="expiring")  # Confirm expiring items flagged correctly
 | "I bought groceries" | With a receipt: grocy-receipt-import. Otherwise multiple `purchase_product()` calls |
 | "I used [item]" | `consume_product(product_name="[item]")` |
 | "I threw out [item]" | `consume_product(product_name="[item]", spoiled=True)` |
-| "Only 2 [item] left in the pantry" / "Let's count the fridge" | grocy-inventory-count |
+| "Only 2 [item] left in the pantry" / "Let's count the fridge" / "The scan list is the fridge" | grocy-inventory-count |
 | "I opened [item]" | `open_product(product_name="[item]")` |
 | "I moved [item] to the fridge" | `transfer_product(product_name="[item]", from_location=..., to_location="Refrigerator")` |
 

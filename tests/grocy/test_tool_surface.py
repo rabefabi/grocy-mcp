@@ -15,6 +15,7 @@ REMOVED_TOOLS = {
     "add_recipe_ingredient",
     "get_recipe_fulfillment",
     "get_quantity_unit_conversions",
+    "get_scan_session",
 }
 
 

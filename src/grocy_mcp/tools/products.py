@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
+from ..client import GrocyAPIError
 from ..utils.annotations import DESTRUCTIVE, WRITE
 from ..utils.barcodes import (
     clean_barcode,
@@ -161,6 +162,53 @@ def _upsert_conversion(
         "conversion": {"id": int(existing["id"]), "product_id": product_id, **payload},
         "previous_factor": existing["factor"],
     }
+
+
+def _placeholder_warnings(
+    client: GrocyClient,
+    product_id: int,
+    stock_unit: int,
+    unit_names: dict[Any, Any],
+    set_from: int | None = None,
+) -> list[str]:
+    """One warning per 1:1 conversion to the stock unit that Grocy set for the product.
+
+    ``set_from`` is a unit whose factor the caller just set to 1 on purpose.
+    """
+    warnings: list[str] = []
+    for conversion in client.get(
+        "/api/objects/quantity_unit_conversions",
+        params={"query[]": f"product_id={product_id}"},
+    ):
+        from_qu_id = int(conversion["from_qu_id"])
+        if (
+            int(conversion["to_qu_id"]) == stock_unit
+            and float(conversion["factor"]) == 1
+            and from_qu_id != set_from
+        ):
+            warnings.append(
+                f"Grocy set 1 {unit_names.get(from_qu_id)} = "
+                f"1 {unit_names.get(stock_unit)} for this product. If that is "
+                "wrong, correct it with create_quantity_unit_conversion "
+                "(next time pass purchase_to_stock_factor)."
+            )
+    return warnings
+
+
+def _stock_where(client: GrocyClient, product_id: int) -> tuple[float, list[dict[str, Any]]]:
+    """The product's total stock and the amount per location."""
+    total = float(client.get(f"/api/stock/products/{product_id}").get("stock_amount") or 0)
+    if not total:
+        return 0.0, []
+    return total, [
+        {"location_name": row.get("location_name"), "amount": float(row["amount"])}
+        for row in client.get(f"/api/stock/products/{product_id}/locations")
+    ]
+
+
+def _stock_text(total: float, where: list[dict[str, Any]], unit: Any) -> str:
+    places = ", ".join(f"{w['amount']:g} {unit} in {w['location_name']}" for w in where)
+    return f"{total:g} {unit} in stock" + (f" ({places})" if places else "")
 
 
 def register(mcp: FastMCP, client: GrocyClient) -> None:
@@ -339,26 +387,13 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             except httpx.HTTPStatusError as exc:
                 warnings.append(f"Product created, but setting the factor failed: {exc}")
         # Grocy converts each other unit of a new product 1:1 to the stock unit.
-        unit_names = names_by_id(units)
-        for conversion in client.get(
-            "/api/objects/quantity_unit_conversions",
-            params={"query[]": f"product_id={product_id}"},
-        ):
-            from_qu_id = int(conversion["from_qu_id"])
-            set_by_factor = purchase_to_stock_factor is not None and from_qu_id == int(
-                purchase_unit
-            )
-            if (
-                int(conversion["to_qu_id"]) == int(stock_unit)
-                and float(conversion["factor"]) == 1
-                and not set_by_factor
-            ):
-                warnings.append(
-                    f"Grocy set 1 {unit_names.get(from_qu_id)} = "
-                    f"1 {unit_names.get(stock_unit)} for this product. If that is "
-                    "wrong, correct it with create_quantity_unit_conversion "
-                    "(next time pass purchase_to_stock_factor)."
-                )
+        warnings += _placeholder_warnings(
+            client,
+            product_id,
+            int(stock_unit),
+            names_by_id(units),
+            int(purchase_unit) if purchase_to_stock_factor is not None else None,
+        )
         if warnings:
             result["warnings"] = warnings
         return result
@@ -380,13 +415,27 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         default_consume_location_name: str | None = None,
         default_consume_location_id: int | None = None,
         default_best_before_days_after_open: int | None = None,
+        qu_id_stock: int | None = None,
+        qu_id_purchase: int | None = None,
+        qu_id_consume: int | None = None,
+        qu_stock_name: str | None = None,
+        qu_purchase_name: str | None = None,
+        qu_consume_name: str | None = None,
+        purchase_to_stock_factor: float | None = None,
     ) -> dict[str, Any]:
         """
         Update an existing Grocy product.
 
-        Only explicitly provided fields are sent to the API. Locations and
-        the parent product can be given by name or ID; when both are given,
-        they must name the same entity.
+        Only explicitly provided fields are sent to the API. Locations, units
+        and the parent product can be given by name or ID; when both are
+        given, they must name the same entity.
+
+        Units: the stock unit changes only while the product has no stock
+        (book it to 0 first, then back in the new unit). Purchase and consume
+        units that were the old stock unit follow the new one unless given.
+        Grocy keeps stock amounts as numbers, so a product that was ever in
+        stock also needs a conversion between the old and the new stock unit
+        (e.g. 1 jar = 300 g, create_quantity_unit_conversion) first.
 
         Args:
             parent_product_name: Parent product; its name must match exactly
@@ -401,10 +450,15 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             default_consume_location_id: The same by ID.
             default_best_before_days_after_open: Days the product keeps once
                 opened; 0 leaves the best-before date unchanged on opening.
+            purchase_to_stock_factor: Stock units in one purchase unit, e.g.
+                250 for a 250 g pack when stocked in g; sets or corrects the
+                product's conversion. Needs a purchase unit other than the
+                stock unit.
 
         Returns:
             status "success" with the updated product, shaped like an entry
-            of get_products (names next to IDs).
+            of get_products (names next to IDs). warnings lists each unit
+            Grocy converts 1:1 to the stock unit after a unit change.
         """
         payload: dict[str, Any] = {}
 
@@ -461,23 +515,208 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         if product_group_id is not None:
             payload["product_group_id"] = int(product_group_id)
 
-        if not payload:
+        new_units: dict[str, int] = {}
+        for key, unit_name, unit_id in (
+            ("qu_id_stock", qu_stock_name, qu_id_stock),
+            ("qu_id_purchase", qu_purchase_name, qu_id_purchase),
+            ("qu_id_consume", qu_consume_name, qu_id_consume),
+        ):
+            resolved = _resolve_unit(client, unit_name, unit_id)
+            if not resolved["ok"]:
+                return {"status": "error", **resolution_error(resolved)}
+            if resolved["id"] is not None:
+                new_units[key] = int(resolved["id"])
+
+        unit_names: dict[Any, Any] = {}
+        old_stock_unit: int | None = None
+        stock_unit: int | None = None
+        purchase_unit: int | None = None
+        if new_units or purchase_to_stock_factor is not None:
+            product = client.get(f"/api/objects/products/{product_id}")
+            unit_names = names_by_id(client.get("/api/objects/quantity_units"))
+            old_stock_unit = int(product["qu_id_stock"])
+            stock_unit = new_units.get("qu_id_stock", old_stock_unit)
+            if stock_unit != old_stock_unit:
+                total, where = _stock_where(client, int(product_id))
+                if total:
+                    return {
+                        "status": "error",
+                        "error": (
+                            f"The stock unit of '{product['name']}' can only change "
+                            "while it has no stock: "
+                            + _stock_text(total, where, unit_names.get(old_stock_unit))
+                        ),
+                        "suggestion": (
+                            "Book the stock to 0 (set_stock_amount), change the unit, "
+                            "then book the stock again in the new unit"
+                        ),
+                    }
+                for key in ("qu_id_purchase", "qu_id_consume", "qu_id_price"):
+                    if (
+                        key not in new_units
+                        and product.get(key) is not None
+                        and int(product[key]) == old_stock_unit
+                    ):
+                        new_units[key] = stock_unit
+            purchase_unit = new_units.get("qu_id_purchase", int(product["qu_id_purchase"]))
+            if purchase_to_stock_factor is not None and purchase_unit == stock_unit:
+                return {
+                    "status": "error",
+                    "error": "purchase_to_stock_factor needs a purchase unit other than the stock unit",
+                }
+            payload.update(
+                {
+                    key: unit
+                    for key, unit in new_units.items()
+                    if product.get(key) is None or int(product[key]) != unit
+                }
+            )
+
+        if not payload and purchase_to_stock_factor is None:
             return {
                 "status": "error",
                 "error": "No fields to update",
                 "suggestion": "Provide at least one product field",
             }
 
-        try:
-            client.put(f"/api/objects/products/{product_id}", payload)
-        except Exception as exc:
-            log.error("Failed to update product %s: %s", product_id, exc)
+        if payload:
+            try:
+                client.put(f"/api/objects/products/{product_id}", payload)
+            except Exception as exc:
+                log.error("Failed to update product %s: %s", product_id, exc)
+                if not (
+                    isinstance(exc, GrocyAPIError)
+                    and "qu_id_stock can only be changed" in str(exc)
+                ):
+                    return {
+                        "status": "error",
+                        "error": str(exc),
+                        "suggestion": "Verify product_id and updatable fields",
+                    }
+                old, new = unit_names.get(old_stock_unit), unit_names.get(stock_unit)
+                return {
+                    "status": "error",
+                    "error": (
+                        f"Grocy changes the stock unit from {old} to {new} only when "
+                        "the product has a conversion between them, because it was "
+                        "in stock before"
+                    ),
+                    "suggestion": (
+                        f"Ask how many {old} one {new} is, set it with "
+                        f"create_quantity_unit_conversion(from_unit_name='{new}', "
+                        f"to_unit_name='{old}', factor=..., product_id={product_id}), "
+                        "then change the unit again"
+                    ),
+                }
+        warnings: list[str] = []
+        if purchase_to_stock_factor is not None:
+            assert stock_unit is not None and purchase_unit is not None
+            _upsert_conversion(
+                client, purchase_unit, stock_unit, purchase_to_stock_factor, int(product_id)
+            )
+        if any(key.startswith("qu_id_") for key in payload):
+            assert stock_unit is not None
+            warnings = _placeholder_warnings(
+                client,
+                int(product_id),
+                stock_unit,
+                unit_names,
+                purchase_unit if purchase_to_stock_factor is not None else None,
+            )
+        result: dict[str, Any] = {
+            "status": "success",
+            "product": shape_product(client, int(product_id)),
+        }
+        if warnings:
+            result["warnings"] = warnings
+        return result
+
+    @mcp.tool(annotations=DESTRUCTIVE)
+    def delete_product(
+        product_name: str = "",
+        product_id: int | None = None,
+        force: bool = False,
+    ) -> dict[str, Any]:
+        """
+        Delete a product, e.g. a duplicate created by mistake.
+
+        Refused while the product has stock: book it to 0 or move it to the
+        product that stays first. Also refused while recipes, shopping list
+        entries, meal plan entries or child products reference it; the
+        result names them. force=True deletes it anyway: Grocy then removes
+        the recipe ingredients, shopping list and meal plan entries with it,
+        and the child products lose their parent. Grocy cannot restore a
+        deleted product. The name must match exactly or nearly.
+
+        Returns:
+            status "success" with the deleted product's id and name, or
+            status "error" with the stock or the references that block it.
+        """
+        resolved = _resolve_product(client, product_name, product_id, required=True)
+        if not resolved["ok"]:
+            return {"status": "error", **resolution_error(resolved)}
+        pid = int(resolved["id"])
+        product = client.get(f"/api/objects/products/{pid}")
+        name = product["name"]
+
+        total, where = _stock_where(client, pid)
+        if total:
+            unit = names_by_id(client.get("/api/objects/quantity_units")).get(
+                product["qu_id_stock"]
+            )
             return {
                 "status": "error",
-                "error": str(exc),
-                "suggestion": "Verify product_id and updatable fields",
+                "error": f"'{name}' has stock: {_stock_text(total, where, unit)}",
+                "suggestion": (
+                    "Book it to 0 with set_stock_amount, or book it to the product "
+                    "that stays, then delete"
+                ),
             }
-        return {"status": "success", "product": shape_product(client, int(product_id))}
+
+        def rows(entity: str, field: str) -> list[dict[str, Any]]:
+            return client.get(
+                f"/api/objects/{entity}", params={"query[]": f"{field}={pid}"}
+            )
+
+        recipe_names = names_by_id(client.get("/api/objects/recipes"))
+        references: dict[str, Any] = {}
+        recipes = sorted(
+            {str(recipe_names.get(r["recipe_id"])) for r in rows("recipes_pos", "product_id")}
+        )
+        if recipes:
+            references["recipes"] = recipes
+        if shopping := rows("shopping_list", "product_id"):
+            references["shopping_list_entries"] = len(shopping)
+        if meals := rows("meal_plan", "product_id"):
+            references["meal_plan_days"] = sorted({str(m["day"]) for m in meals})
+        children = rows("products", "parent_product_id")
+        if children:
+            references["child_products"] = [c["name"] for c in children]
+        if references and not force:
+            return {
+                "status": "error",
+                "error": f"'{name}' is still used: " + ", ".join(sorted(references)),
+                "references": references,
+                "suggestion": (
+                    "Ask the user. force=True deletes it anyway and removes it from "
+                    "these recipes and lists; child products lose their parent"
+                ),
+            }
+
+        for child in children:
+            client.put(f"/api/objects/products/{int(child['id'])}", {"parent_product_id": None})
+        try:
+            client.delete(f"/api/objects/products/{pid}")
+        except GrocyAPIError as exc:
+            log.error("Failed to delete product %s: %s", pid, exc)
+            return {
+                "status": "error",
+                "error": f"Grocy refused to delete '{name}': {exc}",
+            }
+        result: dict[str, Any] = {"status": "success", "deleted": {"id": pid, "name": name}}
+        if references:
+            result["removed_references"] = references
+        return result
 
     @mcp.tool(annotations=DESTRUCTIVE)
     def create_quantity_unit_conversion(

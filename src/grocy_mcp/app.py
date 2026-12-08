@@ -7,7 +7,10 @@ the single place where everything is assembled.
 
 from __future__ import annotations
 
+from typing import Any
+
 from mcp.server.fastmcp import FastMCP
+from pydantic import ConfigDict, model_validator
 
 from . import __version__, document_uploads, health, scan_sessions
 from .client import GrocyClient
@@ -33,6 +36,38 @@ _INSTRUCTIONS = (
 )
 
 
+def forbid_unknown_arguments(mcp: FastMCP) -> None:
+    """Reject tool calls with arguments a tool does not take, naming the valid ones.
+
+    FastMCP's argument models ignore unknown keys, so a misspelt or invented
+    argument (get_stock(query=...)) silently did nothing.
+    """
+    for tool in mcp._tool_manager.list_tools():
+        base = tool.fn_metadata.arg_model
+        valid = {field.alias or name for name, field in base.model_fields.items()}
+        tool_name = tool.name
+
+        class StrictArguments(base):  # type: ignore[misc, valid-type]
+            model_config = ConfigDict(hide_input_in_errors=True, title=base.__name__)
+
+            @model_validator(mode="before")
+            @classmethod
+            def _reject_unknown(
+                cls, data: Any, _valid: set[str] = valid, _tool: str = tool_name
+            ) -> Any:
+                if isinstance(data, dict):
+                    unknown = sorted(set(data) - _valid)
+                    if unknown:
+                        raise ValueError(
+                            f"{_tool} has no parameter {', '.join(unknown)}. "
+                            f"Valid parameters: {', '.join(sorted(_valid)) or 'none'}"
+                        )
+                return data
+
+        tool.fn_metadata.arg_model = StrictArguments
+        tool.parameters["additionalProperties"] = False
+
+
 def create_app() -> FastMCP:
     """Create a fully configured FastMCP server instance."""
     settings = get_settings()
@@ -54,5 +89,6 @@ def create_app() -> FastMCP:
     scan_sessions.register(mcp, client)
     document_uploads.register(mcp)
     guard_tools(mcp)
+    forbid_unknown_arguments(mcp)
 
     return mcp
