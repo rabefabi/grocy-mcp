@@ -23,12 +23,13 @@ Load the **grocy-household-profile** skill for: locations and typical best-befor
 
 - **Location**: a place where stock is kept (fridge, pantry, a shelf compartment): a Grocy location. An inventory always covers exactly one.
 - **Inventory**: counting what is in one location and setting Grocy's stock there to the counted amounts. Stock of the same product in other locations stays.
-- **Scan list**: the one list of the scanner page. The user scans every package of the location onto it (an opened one as ¼, ½ or ¾) and tells you which location it is. There is no other list and no inventory mode on the page.
+- **Scan list**: the one list of the scanner page. The user scans every package of the location onto it (an opened one as ¼, ½ or ¾) and tells you which location it is. There is no other list and no inventory mode on the page. Everything on the list is in the counted location: never ask whether some lines should go in anyway.
 
 ## Available MCP Tools
 
-- `book_scan_list_as_inventory(location_name=... | location_id=..., not_scanned="zero"|"keep", amounts=[...], skip=[...], confirm=False)` — books the scan list as the inventory of one location. `confirm=False` is the preview: per product `scans` (barcode, `count` in packages, `package_size` in the stock unit), `counted`, `opened`, `current`, `change`, `elsewhere`; `not_scanned` (products Grocy has here that are not on the list, with `after`); `issues`; `skipped`. `confirm=True` books, but nothing while any issue is left, and removes the booked lines from the list. `amounts` items are `{product_id | product_name, amount, unit, opened}` like `set_stock_amount`'s.
+- `book_scan_list_as_inventory(location_name=... | location_id=..., not_scanned="zero"|"keep", amounts=[...], skip=[...], confirm=False)` — books the scan list as the inventory of one location. `confirm=False` is the preview: per product `scans` (barcode, `count` in packages, `package_size` in the stock unit), `counted`, `opened`, `current`, `change`, `elsewhere`; `not_scanned` (products Grocy has here that are not on the list, with `after`); `issues`; `warnings` (they do not block the booking); `skipped`. `confirm=True` books, but nothing while any issue is left, and removes the booked lines from the list. `amounts` items are `{product_id | product_name, amount, unit, opened}` like `set_stock_amount`'s.
 - `set_stock_amount(location_name=... | location_id=..., items=[{product_id | product_name, amount, unit, opened}])` — sets the stock of each item in this location, for counting by dictation and for moved stock in other locations. Books **nothing** if any item fails to resolve (`status: "rejected"`).
+- `update_scan_list(changes=[...])` — changes lines of the scan list: `{name, product_name | product_id}` assigns a typed name to an existing product (merging with that product's line), `{barcode | name | product_id, count}` sets the packages (0 removes), `{..., remove: true}` drops a line. Nothing changes if any change is invalid.
 - `get_scan_list()` — the scan list to talk about (see grocy-product-management). Do not clear it to finish an inventory: booking removes the booked lines.
 - `get_stock(location_name=...)` — current stock of a location, for counting by dictation.
 - `lookup_product_openfoodfacts(barcode=... | query=...)` — name, brand and package size (`quantity`).
@@ -48,12 +49,12 @@ Work through every issue, then put all questions into **one** numbered message, 
 
 1. **`unknown_barcode`: misreads.** The camera can turn a barcode into another one with a valid check digit. An unknown barcode that Open Food Facts does not know either, with no `label`, is often such a misread, especially when it shares its first 8 or 9 digits (the manufacturer) with a known product that is missing from the list. Don't create a product for it: propose to `skip` it, or ask the user to rescan the package (it adds to the list).
 2. **`unknown_barcode`: new products.** `label` is the name the user typed on the page; only a hint, the barcode decides. Use `openfoodfacts` from the issue or `lookup_product_openfoodfacts`. Propose an existing product when it fits (`get_products(query=...)` in the household's language, including synonyms); a product in another form (dried vs. fresh) is a new product. Then `add_product_barcode` (with the package size) or `create_product`.
-3. **`unknown_name`.** A typed name that matches no product; `candidates` are close ones. Propose a candidate or a new product; a new product named exactly as typed makes the line resolve on its own. If the user means an existing product with another name, `skip` the name and pass that product in `amounts`.
+3. **`unknown_name`.** A typed name that matches no product; `candidates` are close ones. Propose a candidate or a new product; a new product named exactly as typed makes the line resolve on its own. If the user means an existing product ("Breze" is the Brezel, "Nusskruste" counts as bread), assign it: `update_scan_list(changes=[{name: "Breze", product_name: "Brezel"}])`. A line the user wants gone: `{name | barcode, remove: true}`. Don't work around these with `skip` and `amounts`.
 4. **`package_size`.** The product's barcode has no package size. Take it from Open Food Facts (`quantity`) or ask, and set it: `add_product_barcode(barcode=..., product_id=..., amount=250, unit_name="g")`. Never guess one. For a single weighed amount, pass the product in `amounts` instead.
 5. **`not_scanned`.** Ask whether the products in `not_scanned` are gone (`not_scanned="zero"`) or were skipped (`"keep"`). Exceptions go in `amounts` ("all gone except the butter, 1 pack").
 6. **`elsewhere`.** A product with stock in other locations may have been moved here. Ask whether it is gone there; if so, set it to 0 there too (Step 3), or the stock counts twice.
 
-Also check `package_size` values that look wrong (a pack of 10 eggs counted as 3): a wrong size on the barcode gives wrong amounts. Fix it with `add_product_barcode` and preview again.
+Then the **`warnings`**: a `package_size` warning means the barcode's package size looks wrong (a 300 g pack of 4 fillets counted as 1 piece, a pack of 10 eggs as 3). Ask about each one in the same message; a wrong size on the barcode gives wrong amounts. Fix it with `add_product_barcode`. Also check `package_size` values that look wrong without a warning.
 
 ```
 Agent: "Fridge: 9 products. Before booking:
@@ -63,7 +64,7 @@ Agent: "Fridge: 9 products. Before booking:
 4. Not scanned: Yoghurt (2 cups), Ketchup (1 bottle). Gone or skipped?"
 ```
 
-Call the preview again after changing barcodes, products or package sizes, until `issues` is empty.
+Call the preview again after changing barcodes, products, package sizes or lines, until `issues` is empty. The preview shows the new state; don't re-read the list with `get_scan_list`.
 
 ### Step 3: Summary and booking
 
@@ -92,7 +93,8 @@ Many households keep closed packages in a store room and the opened one where th
 |---|---|
 | "The scan list is the fridge" | `book_scan_list_as_inventory(location_name="Fridge")` → resolve issues → one message → same call with `confirm=True` |
 | Unknown code close to a known one, known product missing | suspected misread: `skip` it or rescan, don't create |
-| `package_size` issue | set the size on the barcode, preview again |
+| `package_size` issue or warning | ask, set the size on the barcode, preview again |
+| "Breze is the Brezel", "drop that line" | `update_scan_list`, preview again |
 | "All gone except the butter" | `not_scanned="zero"`, `amounts=[{butter, amount}]` |
 | `elsewhere` and the user moved it | 0 in the old location, separate `set_stock_amount` |
 | "Only 2 cans left" | one-item `set_stock_amount` |

@@ -54,6 +54,7 @@ Each Grocy product has:
 - `add_product_barcode(barcode=..., product_name=..., product_id=..., amount=..., unit_name=..., note=..., store_name=...)` — attach a barcode to a product. `amount` is the package size in `unit_name` (default: the product's stock unit); `note` is the brand or variety and lands on stock entries booked with the barcode. All-digit barcodes of 8, 12, 13 or 14 digits must pass the GTIN check digit. `store_name` sets the store the barcode belongs to (an existing one), `""` clears it. On a barcode the product already has, `amount`, `note` and `store_name` update it (`status: "updated"`), e.g. to add the package size later; otherwise it returns `status: "unchanged"`. It returns an error naming `existing_product` if another product has it.
 - `remove_product_barcode(barcode=...)` — remove a barcode from the product that carries it.
 - `get_scan_list(clear=...)` — the **scan list**: products the user scanned or typed on the scanner page without a location, to talk about. `products` (with `count` = packages: times scanned, or a fraction such as 1.5 the user entered for an opened one, `barcodes`, and `stock`: total and per location), `unknown_barcodes` (with the cached `openfoodfacts` hint, or null), `unknown_names` (with `candidates`). Reading does not empty it; `clear=True` empties an empty or booked list, `clear=True, force=True` drops products still on it (only after the user agreed).
+- `update_scan_list(changes=[...])` — change scan list lines: `{name, product_name | product_id}` assigns a typed name to an existing product (counts merge with that product's line), `{barcode | name | product_id, count}` sets the packages (0 removes), `{..., remove: true}` drops a line. An unknown barcode is assigned with `add_product_barcode` instead; its line then resolves on its own.
 
 ### Unit Operations
 
@@ -170,9 +171,9 @@ Agent: "Done. Scanning it now books 1.2 bottles of BBQ sauce. Did you just buy i
 The user scanned products on the scanner page (*Scan list*, its start screen; no location) and wants to talk about them: "look at my scans", "put these together", "what are these".
 
 1. **Fetch.** `get_scan_list()`. Empty: ask them to scan on the page first.
-2. **Talk about them.** Name each product with its stock (`stock.locations`) and work through unknown barcodes and names as in the Barcode Conversation above (`openfoodfacts` set: no new lookup needed; `candidates` for typed names). "Put these together" usually means one product for several barcodes (see Merging a Duplicate) or moving stock into one location (`transfer_product`).
+2. **Talk about them.** Name each product with its stock (`stock.locations`) and work through unknown barcodes and names as in the Barcode Conversation above (`openfoodfacts` set: no new lookup needed; `candidates` for typed names). A typed name that means an existing product ("Breze" is the Brezel), a wrong count or a line the user wants gone: `update_scan_list`. "Put these together" usually means one product for several barcodes (see Merging a Duplicate) or moving stock into one location (`transfer_product`).
 3. **Nothing is booked by default.** The list is no purchase, and it becomes an inventory only when the user says so ("that is the fridge"): then use grocy-inventory-count (`book_scan_list_as_inventory`). The user consumes and opens products on the page itself (they then leave the list), so what is still on it was not booked there. Change products and barcodes as agreed; book stock only on an explicit request ("I just bought these", "move them to the pantry").
-4. **Clear when done.** Ask whether to empty the list; on yes, `get_scan_list(clear=True, force=True)`. Otherwise it stays for the next conversation.
+4. **Clear when done.** Ask whether to empty the list; on yes, `get_scan_list(clear=True, force=True)`: it also removes leftover lines after a booking. Otherwise it stays for the next conversation.
 
 ## How Detailed to Track
 

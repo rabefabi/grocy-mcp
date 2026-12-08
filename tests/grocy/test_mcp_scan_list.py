@@ -367,3 +367,127 @@ class TestInventoryFromScanList:
                 api_delete(f"/api/objects/products/{pid}")
             if conversion_id is not None:
                 api_delete(f"/api/objects/quantity_unit_conversions/{conversion_id}")
+
+
+class TestUpdateScanList:
+    @pytest.mark.asyncio
+    async def test_assign_count_remove_and_reject_all(
+        self, scan_api, call_tool, api_delete, create_product_api, name_factory
+    ):
+        code, unknown = f"TEST-{time.time_ns()}", f"UNKNOWN-{time.time_ns()}"
+        typed, dropped = name_factory("Breze"), name_factory("Nusskruste")
+        product_ids: list[int] = []
+        try:
+            brezel_name, bread_name = name_factory("Brezel"), name_factory("Bread")
+            brezel = int(create_product_api(brezel_name)["id"])
+            bread = int(create_product_api(bread_name)["id"])
+            product_ids += [brezel, bread]
+            assert (await call_tool("add_product_barcode", barcode=code, product_id=bread)).get("status") == "success"
+
+            await _post(scan_api, "list", {"restart": True})
+            for line in ({"name": typed}, {"name": typed}, {"product_id": brezel}, {"barcode": code},
+                         {"barcode": unknown}, {"name": dropped}):
+                await _scan(scan_api, **line, delta=1)
+            before = scan_sessions.scan_list()["lines"]
+
+            # One invalid change rejects the whole call.
+            rejected = await call_tool("update_scan_list", changes=[
+                {"name": typed, "product_name": brezel_name},
+                {"barcode": unknown, "product_name": brezel_name},
+                {"name": "no-such-line", "remove": True},
+                {"barcode": code, "count": 1, "remove": True},
+            ])
+            assert rejected["status"] == "rejected"
+            errors = {r["change"]: r.get("error") for r in rejected["changes"]}
+            assert errors[1] is None and "add_product_barcode" in errors[2]
+            assert "No line" in errors[3] and "exactly one" in errors[4]
+            assert scan_sessions.scan_list()["lines"] == before
+            assert {n["name"] for n in rejected["unknown_names"]} == {typed, dropped}
+
+            updated = await call_tool("update_scan_list", changes=[
+                {"name": typed.upper(), "product_name": brezel_name},
+                {"barcode": code, "count": 0.5},
+                {"name": dropped, "remove": True},
+            ])
+            assert updated["status"] == "updated", updated
+            assigned, counted, removed = updated["changes"]
+            assert (assigned["result"], assigned["product_id"], assigned["merged"]) == ("assigned", brezel, True)
+            assert (counted["result"], counted["count"]) == ("count_set", 0.5)
+            assert removed["result"] == "removed"
+            assert updated["unknown_names"] == []
+            assert {p["product_id"]: p["count"] for p in updated["products"]} == {brezel: 3.0, bread: 0.5}
+            # Stored as the page stores a product picked by name, so the page shows it the same way.
+            page = await _post(scan_api, "list", {})
+            assert {l["key"]: l["count"] for l in page["lines"]} == {
+                f"p:{brezel}": 3.0, f"b:{code}": 0.5, f"b:{unknown}": 1.0,
+            }
+
+            # A product's line by product_id; count 0 removes it. Unknown products are refused.
+            gone = await call_tool("update_scan_list", changes=[{"product_id": brezel, "count": 0}])
+            assert gone["status"] == "updated" and gone["changes"][0]["result"] == "removed"
+            assert f"p:{brezel}" not in scan_sessions.scan_list()["lines"]
+            await _scan(scan_api, name=typed, delta=1)
+            missing = await call_tool("update_scan_list", changes=[{"name": typed, "product_id": 999999999}])
+            assert missing["status"] == "rejected" and "999999999" in missing["changes"][0]["error"]
+            fresh = await call_tool("update_scan_list", changes=[{"name": typed, "product_id": bread}])
+            assert fresh["changes"][0]["merged"] is False
+            assert {p["product_id"]: p["count"] for p in fresh["products"]} == {bread: 1.5}
+        finally:
+            for pid in product_ids:
+                api_delete(f"/api/objects/products/{pid}")
+
+
+class TestPackageSizeWarning:
+    @pytest.mark.asyncio
+    async def test_count_unit_package_against_openfoodfacts(
+        self, scan_api, call_tool, api_get, api_post, api_delete, create_product_api, name_factory,
+        new_location, monkeypatch,
+    ):
+        shelf = new_location()
+        units = {u["name"]: int(u["id"]) for u in api_get("/api/objects/quantity_units")}
+        if "g" not in units:
+            pytest.skip("Unit g required; seed data required")
+        stamp = time.time_ns()
+        cod_code, egg_code, multi_code, flour_code = (f"{p}-{stamp}" for p in ("COD", "EGG", "MULTI", "FLOUR"))
+        product_ids: list[int] = []
+        for code, quantity in ((cod_code, "300g"), (egg_code, "10 Eier"), (multi_code, "4 x 75 g"), (flour_code, "1 kg")):
+            monkeypatch.setitem(
+                openfoodfacts._barcode_cache, code, ({"status": "found", "product_name": "x", "quantity": quantity}, None)
+            )
+        try:
+            cod, eggs, sticks = (int(create_product_api(name_factory(n))["id"]) for n in ("cod", "eggs", "sticks"))
+            flour = int(api_post("/api/objects/products", {
+                "name": name_factory("flour"), "qu_id_stock": units["g"], "qu_id_purchase": units["g"],
+                "qu_id_consume": units["g"], "location_id": shelf["id"],
+            })["created_object_id"])
+            product_ids += [cod, eggs, sticks, flour]
+            for code, pid, amount, unit in ((cod_code, cod, 1, ""), (egg_code, eggs, 3, ""),
+                                            (multi_code, sticks, 4, ""), (flour_code, flour, 1000, "g")):
+                added = await call_tool("add_product_barcode", barcode=code, product_id=pid, amount=amount, unit_name=unit)
+                assert added.get("status") == "success", added
+
+            await _post(scan_api, "list", {"restart": True})
+            for code in (cod_code, egg_code, multi_code, flour_code):
+                await _scan(scan_api, barcode=code, count=0.25 if code == cod_code else 1)
+
+            preview = await call_tool("book_scan_list_as_inventory", location_id=shelf["id"], not_scanned="keep")
+            assert preview["issues"] == []
+            warnings = {w["product_id"]: w for w in preview["warnings"]}
+            assert set(warnings) == {cod, eggs}
+            assert (warnings[cod]["package_size"].split()[0], warnings[cod]["openfoodfacts_quantity"]) == ("1", "300g")
+            assert "add_product_barcode" in warnings[eggs]["message"]
+
+            # A correction in amounts settles the warning; warnings do not block the booking.
+            corrected = await call_tool(
+                "book_scan_list_as_inventory", location_id=shelf["id"], not_scanned="keep",
+                amounts=[{"product_id": cod, "amount": 1}],
+            )
+            assert {w["product_id"] for w in corrected["warnings"]} == {eggs}
+            booked = await call_tool(
+                "book_scan_list_as_inventory", location_id=shelf["id"], not_scanned="keep",
+                amounts=[{"product_id": cod, "amount": 1}], confirm=True,
+            )
+            assert booked["status"] == "booked", booked
+        finally:
+            for pid in product_ids:
+                api_delete(f"/api/objects/products/{pid}")

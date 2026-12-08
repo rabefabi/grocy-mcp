@@ -5,10 +5,14 @@ the scanner page), and book it as the inventory of one location.
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING, Any, Literal
+
+from pydantic import BaseModel, Field
 
 from .. import scan_sessions
 from ..utils.annotations import WRITE
+from ..utils.barcodes import barcode_key, clean_barcode
 from ..utils.resolve import resolution_error, resolve_object
 from ..utils.shape import names_by_id
 from .inventory import StockCount, _plan_count, set_stock_amounts
@@ -105,6 +109,63 @@ def _fold(text: str) -> str:
     return " ".join(str(text).split()).casefold()
 
 
+_OFF_MEASURE = re.compile(
+    r"(?:(\d+)\s*[x×]\s*)?(\d+(?:[.,]\d+)?)\s*(?:kg|g|gr|mg|l|ml|cl|dl)\b", re.IGNORECASE
+)
+_OFF_COUNT = re.compile(r"^\s*(\d+)(?:\s*(?:x|stück|stk|st|pcs|pieces?)\b)?\s*\D*$", re.IGNORECASE)
+
+
+def _num(value: float) -> str:
+    return f"{value:g}"
+
+
+def package_warning(item: dict[str, Any]) -> dict[str, Any] | None:
+    """A doubt about a scanned barcode's package size in a count unit, or None.
+
+    Only a count unit (a piece, no measure and no conversion to one) is
+    checked, against the Open Food Facts quantity the scanner page or a lookup
+    cached in this process (never a new lookup, so the preview stays fast and
+    works without Open Food Facts): a weight or volume there whose number the
+    size does not repeat ("300g" for 1 piece), or another piece count ("10"
+    for 3 pieces; a size of 1 is one package and not compared).
+    """
+    size = item.get("package")
+    if not item["barcode"] or not item["count"] or not size or not size["count_unit"]:
+        return None
+    amount, unit = size["amount"], size["unit_name"]
+    off = cached_barcode(item["barcode"]) or {}
+    quantity = str(off.get("quantity") or "").strip() if off.get("status") == "found" else ""
+    problem = None
+    measure = _OFF_MEASURE.search(quantity) if quantity else None
+    if measure:
+        # The size was taken from the package (300 for "300 g", 4 for "4 x 75 g"):
+        # a unit without a global conversion can still be a measure.
+        weight = float(measure.group(2).replace(",", "."))
+        if amount in (weight, weight * 1000, weight / 1000) or (
+            measure.group(1) and amount == float(measure.group(1))
+        ):
+            return None
+        problem = (
+            f"Open Food Facts gives the package as '{quantity}', a weight or volume, "
+            f"but one scan counts as {_num(amount)} {unit}"
+        )
+    elif quantity and amount != 1 and (m := _OFF_COUNT.match(quantity)) and float(m.group(1)) != amount:
+        problem = f"Open Food Facts gives the package as '{quantity}', but one scan counts as {_num(amount)} {unit}"
+    if problem is None:
+        return None
+    return {
+        "warning": "package_size",
+        "product_id": item["product_id"],
+        "product_name": item["product_name"],
+        "barcode": item["barcode"],
+        "package_size": f"{_num(amount)} {unit}",
+        "openfoodfacts_quantity": quantity or None,
+        "message": f"Check the package size: {problem}. Ask the user how much one "
+        "package holds; if it is wrong, fix it with add_product_barcode(barcode=..., "
+        "amount=..., unit_name=...) and preview again.",
+    }
+
+
 def plan_inventory(
     client: GrocyClient,
     loc_id: int,
@@ -129,6 +190,7 @@ def plan_inventory(
     skips = {_fold(s): s for s in skip if s.strip()}
     matched: set[str] = set()
     issues: list[dict[str, Any]] = []
+    warnings: list[dict[str, Any]] = []
     skipped: list[dict[str, Any]] = []
     lines: dict[int, dict[str, Any]] = {}
     keys: dict[int, list[str]] = {}
@@ -166,6 +228,9 @@ def plan_inventory(
         line["scans"].append(
             {"barcode": item["barcode"], "count": item["count"], "package_size": item["per_package"]}
         )
+        warning = package_warning(item)
+        if warning:
+            warnings.append(warning)
         if item["stock_amount"] is None:
             line["counted"] = line["opened"] = None
         elif line["counted"] is not None:
@@ -197,6 +262,7 @@ def plan_inventory(
         })
         line["counted"], line["opened"], line["corrected"] = plan["target"], plan["opened"], True
 
+    warnings = [w for w in warnings if w["product_id"] not in corrected]
     for pid, line in lines.items():
         if line["counted"] is None:
             line["change"] = None
@@ -246,8 +312,123 @@ def plan_inventory(
         "products": sorted(lines.values(), key=lambda l: (l["product_name"] or "").casefold()),
         "not_scanned": sorted(missing, key=lambda m: (m["product_name"] or "").casefold()),
         "issues": issues,
+        "warnings": warnings,
         "skipped": skipped,
     }, keys
+
+
+class ScanListChange(BaseModel):
+    """One change to one scan list line."""
+
+    barcode: str = Field("", description="Identifies a scanned line by its barcode.")
+    name: str = Field(
+        "", description="Identifies a line by the name the user typed (an unknown_names entry)."
+    )
+    product_id: int | None = Field(
+        None,
+        description="With name: the existing product to assign the typed name to. "
+        "Alone: identifies the line of this product (with count or remove).",
+    )
+    product_name: str = Field(
+        "",
+        description="With name: the existing product to assign the typed name to; "
+        "it must match exactly or nearly.",
+    )
+    count: float | None = Field(
+        None, description="Set the line to this many packages (fractions allowed); 0 removes it."
+    )
+    remove: bool = Field(False, description="Drop the line from the scan list.")
+
+
+def _line_label(line: dict[str, Any]) -> str:
+    return line["product_name"] or line["name"] or line["label"] or line["barcode"] or line["key"]
+
+
+def plan_changes(
+    client: GrocyClient, scans: dict[str, Any], changes: list[ScanListChange]
+) -> tuple[list[tuple[str, str, dict[str, Any] | None, float]], list[dict[str, Any]]]:
+    """update_scan_list's edits for scan_sessions.edit_lines, and a result per change.
+
+    A result with error means the change is invalid; then nothing is applied.
+    """
+    lines = scan_sessions.resolve_lines(client, scans)
+    ops: list[tuple[str, str, dict[str, Any] | None, float]] = []
+    results: list[dict[str, Any]] = []
+    touched: set[str] = set()
+    for i, change in enumerate(changes, 1):
+        res: dict[str, Any] = {"change": i}
+        results.append(res)
+        code, typed = clean_barcode(change.barcode), " ".join(change.name.split())
+        target = change.product_id is not None or bool(change.product_name.strip())
+        assign = bool(code or typed) and target
+        actions = int(assign) + int(change.count is not None) + int(change.remove)
+        if bool(code) + bool(typed) > 1 or not (code or typed or change.product_id is not None):
+            res["error"] = "Identify the line by exactly one of barcode, name or product_id"
+            continue
+        if not (code or typed) and change.product_name.strip():
+            res["error"] = "product_name only assigns a typed name (with name); identify a product's line by product_id"
+            continue
+        if actions != 1:
+            res["error"] = "Give exactly one of: a product (product_id or product_name, with name), count, remove"
+            continue
+        if change.count is not None and change.count < 0:
+            res["error"] = "count must not be negative"
+            continue
+
+        if code:
+            found = [l for l in lines if l["barcode"] and barcode_key(l["barcode"]) == barcode_key(code)]
+            what = f"barcode {code}"
+        elif typed:
+            found = [l for l in lines if l["name"] and _fold(l["name"]) == _fold(typed)]
+            what = f"typed name '{typed}'"
+        else:
+            found = [l for l in lines if l["product_id"] == change.product_id]
+            what = f"product {change.product_id}"
+        if not found:
+            res["error"] = f"No line with {what} on the scan list"
+            continue
+        if len(found) > 1:
+            res["error"] = f"{len(found)} lines with {what}: identify one by barcode or name"
+            res["lines"] = [{"barcode": l["barcode"], "name": l["name"], "count": l["count"]} for l in found]
+            continue
+        [line] = found
+        if line["key"] in touched:
+            res["error"] = "This line is already changed by another change in this call"
+            continue
+        touched.add(line["key"])
+        res["line"] = _line_label(line)
+
+        if change.remove or change.count == 0:
+            ops.append(("remove", line["key"], None, 0.0))
+            res["result"] = "removed"
+        elif change.count is not None:
+            ops.append(("set", line["key"], None, float(change.count)))
+            res.update(result="count_set", count=float(change.count))
+        elif code:
+            res["error"] = (
+                "A scanned barcode is assigned by attaching it to the product: "
+                f"add_product_barcode(barcode='{code}', product_name=..., amount=<package size>, "
+                "unit_name=...). The line then resolves on its own."
+            )
+        else:
+            resolved = resolve_object(
+                client, "products", change.product_name, change.product_id,
+                entity_label="product", required=True, strict=True,
+            )
+            if not resolved["ok"]:
+                res.update(resolution_error(resolved))
+                continue
+            pid = int(resolved["id"])
+            product = next((p for p in client.get("/api/objects/products") if int(p["id"]) == pid), None)
+            if product is None:
+                res["error"] = f"No product with ID {pid}"
+                continue
+            key = f"p:{pid}"
+            merged = key in scans["lines"] or key in {k for _, k, _, _ in ops}
+            ops.append(("remove", line["key"], None, 0.0))
+            ops.append(("add", key, {"product_id": pid}, float(line["count"])))
+            res.update(result="assigned", product_id=pid, product_name=product.get("name"), merged=merged)
+    return ops, results
 
 
 def register(mcp: FastMCP, client: GrocyClient) -> None:
@@ -282,7 +463,7 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             lookup_product_openfoodfacts}), unknown_names ({name, count,
             candidates [{product_id, product_name}]}: typed names that match
             no product; once a product has exactly that name, the line
-            resolves to it). With clear: cleared, and not_cleared (why) when
+            resolves to it; update_scan_list assigns it to another product). With clear: cleared, and not_cleared (why) when
             it was refused. Lines the user set to 0 on the page are left out.
         """
         scans = scan_sessions.stored_list()
@@ -311,6 +492,54 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         return result
 
     @mcp.tool(annotations=WRITE)
+    def update_scan_list(changes: list[ScanListChange]) -> dict[str, Any]:
+        """
+        Change lines of the scan list (the scanner page shows the change).
+        Use it when the user tells you what a line is or wants it changed:
+        - assign a typed name to an existing product ("Breze" is the
+          Brezel, "Nusskruste" counts as Brot): {name: "Breze",
+          product_name: "Brezel"}. The line becomes a line of that product;
+          if the product already has a line picked by name, the counts add up
+          and the two lines merge. Scanned barcode lines of the product stay
+          separate (their package size comes from the barcode); the
+          inventory adds them up per product anyway.
+        - fix a count: {barcode: ..., count: 2}, {name: ..., count: 0.5} or
+          {product_id: ..., count: 3}; count 0 removes the line.
+        - drop a line the user wants gone: {barcode | name | product_id, remove: true}.
+        Prefer this to skip and amounts workarounds in
+        book_scan_list_as_inventory, and preview the inventory again
+        afterwards. An unknown barcode is not assigned here: attach it with
+        add_product_barcode (with its package size) and its line resolves
+        on its own. A typed name that should become a new product: create
+        the product with exactly that name instead.
+
+        Each change identifies one line by exactly one of barcode, name
+        (as typed) or product_id, and does exactly one thing: assign (name
+        plus product_id or product_name), count, or remove. All changes are
+        checked first; if any is invalid, nothing is changed.
+
+        Args:
+            changes: The changes, applied in order.
+
+        Returns:
+            status "updated" or "rejected" (nothing changed); changes: per
+            change {change: its number, line, result: assigned (product_id,
+            product_name, merged) | count_set (count) | removed} or {change,
+            error, matches/lines}; and the scan list as get_scan_list returns
+            it (products, unknown_barcodes, unknown_names).
+        """
+        scans = scan_sessions.stored_list()
+        if scans is None or not scans["lines"]:
+            return {"status": "rejected", "error": "The scan list is empty"}
+        if not changes:
+            return {"status": "rejected", "error": "No changes given"}
+        ops, results = plan_changes(client, scans, changes)
+        if any("error" in r for r in results):
+            return {"status": "rejected", "changes": results, **summarize_list(client, scans)}
+        scans = scan_sessions.edit_lines(ops)
+        return {"status": "updated", "changes": results, **summarize_list(client, scans)}
+
+    @mcp.tool(annotations=WRITE)
     def book_scan_list_as_inventory(
         location_name: str = "",
         location_id: int | None = None,
@@ -328,7 +557,10 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
 
         First call it with confirm=False (preview; books nothing). Show the
         user per product counted vs. current (with package sizes), the
-        not_scanned products and every issue, and ask. Then call it again with
+        not_scanned products, every issue and every warning, and ask. A
+        warning does not block the booking, but ask about each one before
+        confirming: a wrong package size books wrong amounts (a pack of 4
+        fillets, 300 g, counted as 1 piece). Then call it again with
         the same arguments plus the user's corrections and confirm=True. It
         books nothing while any issue is left; it books through
         set_stock_amount and removes the booked lines from the scan list.
@@ -345,6 +577,8 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
                 set a not_scanned product, or add one that was not scanned.
             skip: Barcodes, typed names or product names of list lines to
                 leave out (they stay on the list), e.g. a misread barcode.
+                To assign a typed name to a product or drop a line, use
+                update_scan_list instead.
             confirm: False previews, True books.
 
         Returns:

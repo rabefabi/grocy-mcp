@@ -33,7 +33,7 @@ from .config import get_settings
 from .tools.openfoodfacts import lookup_barcode
 from .utils.barcodes import barcode_key, clean_barcode
 from .utils.shape import names_by_id
-from .utils.units import Factors, conversion_factors, convert
+from .utils.units import Factors, conversion_factors, convert, convertible_unit_ids
 
 if TYPE_CHECKING:
     from mcp.server.fastmcp import FastMCP
@@ -154,6 +154,26 @@ def remove_lines(keys: list[str]) -> dict[str, Any]:
         return scans
 
 
+def edit_lines(ops: list[tuple[str, str, dict[str, Any] | None, float]]) -> dict[str, Any]:
+    """Apply checked edits to the scan list in one go (update_scan_list).
+
+    Each op is (action, key, line, count): "set" sets the line's count,
+    creating it from line if missing; "add" adds count to it, creating it
+    likewise; "remove" drops it.
+    """
+    with _lock:
+        scans = _load() or _new_list()
+        for action, key, line, count in ops:
+            if action == "remove":
+                scans["lines"].pop(key, None)
+                continue
+            current = scans["lines"].get(key) or {**(line or {}), "count": 0.0}
+            current["count"] = max(0.0, (current["count"] if action == "add" else 0.0) + count)
+            scans["lines"][key] = current
+        _save(scans)
+        return scans
+
+
 def _ident(raw: dict[str, Any]) -> dict[str, Any]:
     """update_line's arguments for a stored line (it has one of barcode, product_id, name)."""
     return {
@@ -178,6 +198,22 @@ def measure_units(client: GrocyClient) -> set[int]:
     }
 
 
+def package(
+    product: dict[str, Any],
+    barcode_row: dict[str, Any] | None,
+    factors: Factors,
+    measures: set[int],
+) -> tuple[float, int] | None:
+    """A package as (amount, unit ID) before conversion; None if unknown (see per_package)."""
+    stock_qu = int(product["qu_id_stock"])
+    if barcode_row and barcode_row.get("amount"):
+        return float(barcode_row["amount"]), int(barcode_row.get("qu_id") or stock_qu)
+    purchase_qu = int(product.get("qu_id_purchase") or stock_qu)
+    if purchase_qu in measures:
+        return None
+    return 1.0, purchase_qu
+
+
 def per_package(
     product: dict[str, Any],
     barcode_row: dict[str, Any] | None,
@@ -190,15 +226,10 @@ def per_package(
     unit of the product unless that is a measure unit (1 g is no package);
     converted to the stock unit.
     """
-    pid = int(product["id"])
-    stock_qu = int(product["qu_id_stock"])
-    if barcode_row and barcode_row.get("amount"):
-        qu = int(barcode_row.get("qu_id") or stock_qu)
-        return convert(factors, pid, float(barcode_row["amount"]), qu, stock_qu)
-    purchase_qu = int(product.get("qu_id_purchase") or stock_qu)
-    if purchase_qu in measures:
+    size = package(product, barcode_row, factors, measures)
+    if size is None:
         return None
-    return convert(factors, pid, 1.0, purchase_qu, stock_qu)
+    return convert(factors, int(product["id"]), size[0], size[1], int(product["qu_id_stock"]))
 
 
 def resolve_lines(client: GrocyClient, scans: dict[str, Any]) -> list[dict[str, Any]]:
@@ -207,7 +238,11 @@ def resolve_lines(client: GrocyClient, scans: dict[str, Any]) -> list[dict[str, 
     Each line: key, barcode, name (typed by the user), product_id,
     product_name (None for an unknown barcode or name), count, label,
     unit_name, per_package and stock_amount (count x per_package in the stock
-    unit; None when the package size is unknown).
+    unit; None when the package size is unknown), and package: the package
+    size as set {amount, unit_name, count_unit} (None when unknown);
+    count_unit is True for a unit that is no measure and has no conversion to
+    one for the product (a piece, not a weight: such a size cannot be checked
+    against a weight on the package).
     """
     barcodes = {
         barcode_key(str(r.get("barcode") or "")): r
@@ -239,8 +274,16 @@ def resolve_lines(client: GrocyClient, scans: dict[str, Any]) -> list[dict[str, 
             "unit_name": None,
             "per_package": None,
             "stock_amount": None,
+            "package": None,
         }
         if product:
+            raw = package(product, row, factors, measures)
+            if raw is not None:
+                out["package"] = {
+                    "amount": raw[0],
+                    "unit_name": unit_names.get(raw[1]),
+                    "count_unit": not convertible_unit_ids(factors, int(product["id"]), raw[1]) & measures,
+                }
             size = per_package(product, row, factors, measures)
             out["unit_name"] = unit_names.get(product.get("qu_id_stock"))
             out["per_package"] = size
