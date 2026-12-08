@@ -76,7 +76,9 @@
   #qty .quick { display: flex; gap: 8px; margin-bottom: 12px; }
   #qty .quick button { flex: 1; }
   #qty .quick span { align-self: center; color: var(--muted); font-size: .85rem; }
-  #qtyValue { width: 100%; font-size: 1.3rem; text-align: center; }
+  .stepper { display: flex; gap: 8px; }
+  .stepper button { min-width: 3.2rem; font-size: 1.3rem; }
+  #qtyValue { flex: 1; min-width: 0; width: 100%; font-size: 1.3rem; text-align: center; }
   #qtyHint { font-size: .85rem; margin-top: 6px; min-height: 1.2em; }
   #drawer { margin: 0; height: 100dvh; max-height: none; width: min(82vw, 320px); border: none; border-radius: 0 16px 16px 0;
     padding: 16px 12px calc(16px + env(safe-area-inset-bottom)); }
@@ -166,7 +168,11 @@
       <button type="button" data-part="0.5">½</button>
       <button type="button" data-part="0.75">¾</button>
     </div>
-    <input id="qtyValue" inputmode="decimal" autocomplete="off" aria-label="Quantity">
+    <div class="stepper">
+      <button type="button" data-step="-1" aria-label="One package less">−</button>
+      <input id="qtyValue" inputmode="decimal" autocomplete="off" aria-label="Quantity">
+      <button type="button" data-step="1" aria-label="One package more">+</button>
+    </div>
     <div class="hint" id="qtyHint"></div>
     <div class="actions">
       <button type="button" id="qtyRemove">Remove</button>
@@ -473,6 +479,12 @@ function openQty(line) {
 for (const b of $("quick").querySelectorAll("button")) b.onclick = () => {
   const v = parse($("qtyValue").value) || 0;
   $("qtyValue").value = fmt(Math.max(Math.ceil(v) - 1, 0) + Number(b.dataset.part));
+};
+
+// − and + step by whole packages; an opened fraction stays (1½ + 1 = 2½), never below 0.
+for (const b of $("qtyForm").querySelectorAll("[data-step]")) b.onclick = () => {
+  const v = parse($("qtyValue").value) || 0;
+  $("qtyValue").value = fmt(Math.max(v + Number(b.dataset.step), 0));
 };
 
 $("qtyCancel").onclick = () => $("qty").close("cancel");
