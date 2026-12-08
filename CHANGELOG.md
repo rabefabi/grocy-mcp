@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.0 – 2026-12-08
+
+### Changed
+
+- **Scanner page**: the *Grocy Scanner* sidebar panel is shown to every Home Assistant user, not only to admins. Users who don't need it can hide it in their sidebar settings.
+
 ## 0.7.0 – 2026-12-07
 
 ### Changed
