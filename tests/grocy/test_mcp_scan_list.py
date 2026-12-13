@@ -183,6 +183,54 @@ class TestScanList:
                 api_delete(f"/api/objects/products/{pid}")
 
     @pytest.mark.asyncio
+    async def test_book_an_amount_without_package_size(
+        self, scan_api, call_tool, api_get, api_post, api_delete, name_factory, two_locations
+    ):
+        """A spice stocked and bought in g: one scan has no amount, so the page asks for it."""
+        units = {u["name"]: int(u["id"]) for u in api_get("/api/objects/quantity_units")}
+        if not {"g", "kg"} <= units.keys():
+            pytest.skip("Units g and kg required; seed data required")
+        g = units["g"]
+        pid = int(api_post("/api/objects/products", {
+            "name": name_factory("spice"), "location_id": int(two_locations[0]["id"]),
+            "qu_id_stock": g, "qu_id_purchase": g, "qu_id_consume": g,
+        })["created_object_id"])
+        key = f"p:{pid}"
+        # A conversion for all products makes g a measure: 1 g is no package.
+        conversion = api_post(
+            "/api/objects/quantity_unit_conversions", {"from_qu_id": units["kg"], "to_qu_id": g, "factor": 1000}
+        )["created_object_id"]
+        try:
+            purchase = await call_tool(
+                "purchase_product", product_id=pid, amount=20.0, location_id=int(two_locations[0]["id"])
+            )
+            assert purchase.get("status") == "success", purchase
+            [line] = (await _scan(scan_api, product_id=pid, delta=1))["lines"]
+            assert (line["per_package"], line["stock_amount"], line["unit_name"]) == (None, None, "g")
+
+            plain = await _post(scan_api, "list/book", {"action": "consume", "keys": [key]})
+            assert plain["booked"] == [] and plain["skipped"][0]["reason"] == "package size unknown"
+            for bad in ({key: 0}, {key: -1}, {key: "x"}, {key: "nan"}, [1]):
+                res = await scan_api.post(
+                    "list/book", json={"action": "consume", "keys": [key], "amounts": bad}
+                )
+                assert res.status_code == 400, bad
+
+            opened = await _post(scan_api, "list/book", {"action": "open", "keys": [key], "amounts": {key: 5}})
+            assert (await scan_api.get(f"stock/{pid}")).json() == {"amount": 20, "unopened": 15}
+            await _post(scan_api, "list/undo", {"items": opened["booked"]})
+
+            done = await _post(scan_api, "list/book", {"action": "consume", "keys": [key], "amounts": {key: 2.5}})
+            assert (done["booked"][0]["amount"], done["list"]["lines"]) == (2.5, [])
+            assert (await scan_api.get(f"stock/{pid}")).json()["amount"] == 17.5
+            undone = await _post(scan_api, "list/undo", {"items": done["booked"]})
+            assert [(l["key"], l["count"]) for l in undone["list"]["lines"]] == [(key, 1)]
+            assert (await scan_api.get(f"stock/{pid}")).json()["amount"] == 20
+        finally:
+            api_delete(f"/api/objects/quantity_unit_conversions/{conversion}")
+            api_delete(f"/api/objects/products/{pid}")
+
+    @pytest.mark.asyncio
     async def test_stored_inventory_sessions_are_dropped(self, scan_api, call_tool):
         path = Path(get_settings().data_dir) / "scan_sessions.json"
         line = {"barcode": "TEST-KEEP", "count": 1.0, "amount": None}

@@ -62,5 +62,5 @@ cleared the list with `get_scan_list(clear=True)` before anything was booked.
   `/scan/api/list/lines`.
 - The page no longer takes amounts in g/ml; an opened package is a fraction
   (¼, ½, ¾). A weighed amount goes to the assistant, which passes it in
-  `amounts`.
+  `amounts`. (Amended by ADR-063 for consume and open.)
 - What is left on the scan list was not booked, as before (ADR-061).

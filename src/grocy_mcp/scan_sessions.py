@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import threading
 from datetime import datetime, timezone
 from importlib.resources import files
@@ -311,6 +312,14 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
     async def scan_products(request: Request) -> JSONResponse:
         return JSONResponse(_names(client.get("/api/objects/products")))
 
+    @mcp.custom_route("/scan/api/stock/{product_id:int}", methods=["GET"])
+    async def scan_stock(request: Request) -> JSONResponse:
+        """A product's stock in its stock unit: amount, and unopened (what can be opened)."""
+        stock = client.get(f"/api/stock/products/{request.path_params['product_id']}")
+        amount = float(stock.get("stock_amount") or 0)
+        opened = float(stock.get("stock_amount_opened") or 0)
+        return JSONResponse({"amount": round(amount, 6), "unopened": round(amount - opened, 6)})
+
     @mcp.custom_route("/scan/api/off/{barcode}", methods=["GET"])
     async def scan_off(request: Request) -> JSONResponse:
         """Name, brand and package size from Open Food Facts, for unknown barcodes."""
@@ -332,9 +341,10 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
     async def scan_list_book(request: Request) -> JSONResponse:
         """Consume or open scan list lines in Grocy; booked lines leave the list.
 
-        Body: {"action": "consume" | "open", "keys": [...]}. A line is booked with
-        its scans times the package size; lines without a Grocy product or
-        package size are skipped with a reason. Each booked line comes back with
+        Body: {"action": "consume" | "open", "keys": [...], "amounts": {key: amount}}.
+        A line is booked with its amount from amounts (in the stock unit), otherwise
+        with its scans times the package size; lines without a Grocy product, or
+        with neither amount nor package size, are skipped with a reason. Each booked line comes back with
         its Grocy transaction_id and the stored line, for /list/undo.
         """
         body = await request.json()
@@ -342,6 +352,12 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         if action not in ("consume", "open"):
             return JSONResponse({"error": "action must be consume or open"}, status_code=400)
         keys = [str(k) for k in body.get("keys") or []]
+        try:
+            amounts = {str(k): float(v) for k, v in (body.get("amounts") or {}).items()}
+        except (AttributeError, TypeError, ValueError):
+            amounts = {"": math.nan}
+        if not all(math.isfinite(a) and a > 0 for a in amounts.values()):
+            return JSONResponse({"error": "amounts must be numbers above 0"}, status_code=400)
         stored = scan_list()["lines"]
         lines = {l["key"]: l for l in resolve_lines(client, scan_list())}
         booked, skipped = [], []
@@ -353,13 +369,14 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             if line["product_id"] is None:
                 skipped.append({"key": key, "name": name, "reason": "not in Grocy"})
                 continue
-            if not line["stock_amount"]:
+            amount = amounts.get(key, line["stock_amount"])
+            if not amount:
                 skipped.append({"key": key, "name": name, "reason": "package size unknown"})
                 continue
             try:
                 rows = client.post(
                     f"/api/stock/products/{line['product_id']}/{action}",
-                    {"amount": line["stock_amount"]},
+                    {"amount": amount},
                 )
             except Exception as e:
                 skipped.append({"key": key, "name": name, "reason": str(e)})
@@ -368,7 +385,7 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             booked.append({
                 "key": key,
                 "name": name,
-                "amount": line["stock_amount"],
+                "amount": amount,
                 "unit_name": line["unit_name"],
                 "transaction_id": next(
                     (r.get("transaction_id") for r in rows if r.get("transaction_id")), None

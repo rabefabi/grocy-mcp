@@ -78,6 +78,9 @@
   #qty .quick span { align-self: center; color: var(--muted); font-size: .85rem; }
   .stepper { display: flex; gap: 8px; }
   .stepper button { min-width: 3.2rem; font-size: 1.3rem; }
+  #amount .row { display: flex; gap: 8px; align-items: center; }
+  #amountValue { flex: 1; min-width: 0; width: 100%; font-size: 1.3rem; text-align: center; }
+  #amountHint { font-size: .85rem; margin-top: 6px; min-height: 1.2em; }
   #qtyValue { flex: 1; min-width: 0; width: 100%; font-size: 1.3rem; text-align: center; }
   #qtyHint { font-size: .85rem; margin-top: 6px; min-height: 1.2em; }
   #drawer { margin: 0; height: 100dvh; max-height: none; width: min(82vw, 320px); border: none; border-radius: 0 16px 16px 0;
@@ -156,6 +159,23 @@
   <p class="about">grocy-mcp __VERSION__ · <a href="https://github.com/rabefabi/grocy-mcp#scanner-page" target="_blank" rel="noopener">Help &amp; source</a><span id="newTab" hidden> · <a target="_blank">Open in new tab</a></span></p>
 </dialog>
 
+<dialog id="amount">
+  <form id="amountForm">
+    <h2 id="amountTitle"></h2>
+    <div class="row">
+      <input id="amountValue" inputmode="decimal" autocomplete="off" aria-label="Amount">
+      <span id="amountUnit"></span>
+      <button type="button" id="amountAll" hidden></button>
+    </div>
+    <div class="hint" id="amountHint"></div>
+    <div class="actions">
+      <span class="grow"></span>
+      <button type="button" id="amountCancel">Cancel</button>
+      <button class="primary" id="amountOk"></button>
+    </div>
+  </form>
+</dialog>
+
 <dialog id="qty">
   <form method="dialog" id="qtyForm">
     <h2 id="qtyTitle"></h2>
@@ -211,8 +231,9 @@ const parse = (s) => Number(String(s).trim().replace(",", "."));
 const ident = (l) => (l.key.startsWith("b:") ? { barcode: l.barcode }
   : l.key.startsWith("n:") ? { name: l.name } : { product_id: Number(l.key.slice(2)) });
 const label = (l) => l.product_name || l.name || l.label || offName(l.barcode) || (l.pending ? "Looking up…" : "Unknown barcode");
-// Consume and open book scans × package size: a Grocy product with a known size.
-const unbookable = (l) => (!l.product_id ? "not in Grocy yet" : !l.stock_amount ? "package size unknown" : "");
+// Consume and open book scans × package size; without a known size they ask for the amount.
+const asksAmount = (l) => !!l.product_id && l.per_package === null;
+const unbookable = (l) => (!l.product_id ? "not in Grocy yet" : !asksAmount(l) && !l.stock_amount ? "quantity is 0" : "");
 
 function offName(barcode) {
   const o = off[barcode];
@@ -243,7 +264,8 @@ async function lookupUnknown() {
 }
 
 function hintText(l) {
-  if (l.product_name || l.pending) return "";
+  if (l.pending) return "";
+  if (l.product_name) return asksAmount(l) ? "Package size unknown · consume and open ask for the amount" : "";
   if (l.name) return "Not in Grocy yet · your assistant will sort it out";
   if (!l.barcode) return "";
   const o = off[l.barcode];
@@ -324,8 +346,8 @@ function listRow(l, highlight) {
     const q = (c) => fg.querySelector(`.acts .${c}`);
     q("consume").disabled = q("open").disabled = !!why;
     if (why) li.querySelector(".hint").textContent ||= `Consume and open: ${why}`;
-    q("consume").onclick = () => book("consume", [l]);
-    q("open").onclick = () => book("open", [l]);
+    q("consume").onclick = () => bookLine("consume", l);
+    q("open").onclick = () => bookLine("open", l);
     q("minus").onclick = () => step(l, -1);
     q("plus").onclick = () => step(l, 1);
     q("rm").onclick = () => { expanded = null; send(ident(l), { remove: true }, l.key); };
@@ -364,11 +386,11 @@ function swipeable(li, fg, l) {
     setTimeout(() => delete li.dataset.swiped, 50);
     const action = dx > 0 ? "open" : "consume", far = Math.abs(dx) > li.offsetWidth * 0.33, why = unbookable(l);
     fg.style.transition = "transform .2s";
-    fg.style.transform = far && !why ? `translateX(${Math.sign(dx) * li.offsetWidth}px)` : "";
+    fg.style.transform = far && !why && !asksAmount(l) ? `translateX(${Math.sign(dx) * li.offsetWidth}px)` : "";
     if (far && why) status(`${label(l)}: cannot ${action}, ${why}. Your assistant can sort it out.`);
     setTimeout(() => {
       swiping = false;
-      if (far && !why) book(action, [l]);
+      if (far && !why) bookLine(action, l);
       else if (renderLater) { renderLater = false; render(); }
     }, 200);
   };
@@ -455,10 +477,11 @@ function hideSnack() { $("snack").hidden = true; }
 const names = (items) => (items.length > 2 ? `${items.length} products` : items.map((i) => i.name).join(", "));
 
 // Consume or open in Grocy; booked lines leave the list, Undo brings both back.
-async function book(action, lines) {
+// amounts: line key -> amount in the stock unit, instead of scans × package size.
+async function book(action, lines, amounts = {}) {
   expanded = null;
   try {
-    const r = await api("list/book", { action, keys: lines.map((l) => l.key) });
+    const r = await api("list/book", { action, keys: lines.map((l) => l.key), amounts });
     list = r.list;
     render();
     status(r.skipped.length ? `Not booked: ${r.skipped.map((s) => `${s.name} (${s.reason})`).join("; ")}` : "");
@@ -467,6 +490,45 @@ async function book(action, lines) {
     }
   } catch (e) { status(`Error: ${e.message}`); render(); }
 }
+
+// One line: book it, or ask for the amount first when its package size is unknown.
+const bookLine = (action, l) => (asksAmount(l) ? askAmount(action, l) : book(action, [l]));
+
+let asking = null;  // the open amount dialog: { action, line, available }
+async function askAmount(action, line) {
+  const verb = action === "consume" ? "Consume" : "Open";
+  const ask = asking = { action, line, available: null };
+  $("amountTitle").textContent = `${verb} ${label(line)}`;
+  $("amountOk").textContent = verb;
+  $("amountUnit").textContent = line.unit_name || "";
+  $("amountValue").value = "";
+  $("amountHint").textContent = "Package size unknown: how much?";
+  $("amountAll").hidden = true;
+  $("amount").showModal();
+  $("amountValue").focus();
+  try {
+    const s = await api(`stock/${line.product_id}`);
+    if (asking !== ask) return;  // closed or asking for another line meanwhile
+    ask.available = action === "open" ? s.unopened : s.amount;
+    $("amountHint").textContent = `${action === "open" ? "Unopened" : "In stock"}: ${fmt(ask.available)} ${line.unit_name || ""}`;
+    $("amountAll").textContent = "All";
+    $("amountAll").hidden = !(ask.available > 0);
+  } catch {}  // the amount can be entered without it; Grocy checks it anyway
+}
+$("amount").onclose = () => { asking = null; };
+$("amountCancel").onclick = () => $("amount").close();
+$("amountAll").onclick = () => { $("amountValue").value = String(asking.available); };
+$("amountForm").onsubmit = (ev) => {
+  ev.preventDefault();
+  const { action, line, available } = asking, v = parse($("amountValue").value);
+  if (!Number.isFinite(v) || v <= 0) { $("amountHint").textContent = "Enter an amount above 0"; return; }
+  if (available !== null && v > available) {
+    $("amountHint").textContent = `Only ${fmt(available)} ${line.unit_name || ""} ${action === "open" ? "unopened" : "in stock"}`;
+    return;
+  }
+  $("amount").close();
+  book(action, [line], { [line.key]: v });
+};
 
 async function undo(items) {
   try {

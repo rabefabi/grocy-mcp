@@ -9,6 +9,7 @@ they have an entry: `Added`, `Changed`, `Fixed`, `Removed`, `Internal`.
 ### Added
 
 - Scanner page: scan Grocy's own product labels (Grocycodes, `grcy:p:<id>`, as DataMatrix or Code 128). A scan counts one purchase unit of the product.
+- Scanner page: consuming or opening a product without a known package size (spices in g, say) asks for the amount and shows the stock, with *All* for an emptied jar. Until now it could not be booked from the page.
 
 ### Changed
 
