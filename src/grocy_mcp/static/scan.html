@@ -123,7 +123,7 @@
   </form>
   <datalist id="products"></datalist>
   <ul id="lines"></ul>
-  <p id="empty" hidden>Scan a barcode. Swipe a product right to open it, left to consume it, or tap it for more. For an inventory, scan everything in one location and tell your assistant it is the inventory of that location.</p>
+  <p id="empty" hidden>Scan a barcode or a Grocy label. Swipe a product right to open it, left to consume it, or tap it for more. For an inventory, scan everything in one location and tell your assistant it is the inventory of that location.</p>
 </section>
 
 <section id="docs" hidden>
@@ -414,6 +414,23 @@ async function scanned(barcode, camera) {
   toast(`${line.product_name ? "" : "? "}${label(line)} → ${qtyText(line)}`);
 }
 
+// A Grocycode (grcy:<type>:<id>[:<extra>]) names a Grocy object itself; null for any other text.
+function grocycode(text) {
+  const m = /^grcy:([a-z]+):(\d+)(:.*)?$/i.exec(text);
+  return m && { type: m[1].toLowerCase(), id: Number(m[2]) };
+}
+
+// A scanned Grocycode counts one package of its product, on the line a typed product name uses.
+async function scannedGrocycode({ type, id }, camera) {
+  const reject = (text) => { status(text); signal("missing", camera); };
+  if (type !== "p") return reject("This Grocy label is not for a product");
+  const line = await send({ product_id: id }, { delta: 1 }, `p:${id}`);
+  if (!line) return reject(`${$("status").textContent}. Not added to the list.`);
+  status(`${label(line)} → ${qtyText(line)}`);
+  signal("known", camera);
+  toast(`${label(line)} → ${qtyText(line)}`);
+}
+
 let toastTimer;
 function toast(text) {
   $("toast").textContent = text;
@@ -554,8 +571,11 @@ async function openCamera() {
     return cameraOff("This browser cannot read barcodes from the camera (Chrome on Android can). Type the codes below.");
   }
   try {
-    detector = new BarcodeDetector({ formats: ["ean_13", "ean_8", "upc_a", "upc_e", "code_128"] });
-    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
+    detector = new BarcodeDetector({ formats: ["ean_13", "ean_8", "upc_a", "upc_e", "code_128", "data_matrix"] });
+    // The default resolution (often 640 × 480) is too coarse for small printed labels.
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: "environment", width: { ideal: 1920 }, height: { ideal: 1080 } },
+    });
     if ($("scan").hidden) return stopCamera();  // left the view while asking for the camera
     // A track ended by the system (camera taken by another app): reopen while visible.
     stream.getVideoTracks()[0].onended = () => { stopCamera(); if (!document.hidden && !$("scan").hidden) startCamera(); };
@@ -588,13 +608,16 @@ async function detectLoop() {
   const video = $("video");
   if (Date.now() >= pausedUntil && !document.querySelector("dialog[open]") && video.readyState >= 2) {
     try {
-      const [hit] = await detector.detect(video);
+      // Packages carry other DataMatrix codes too; only Grocycodes mean something here.
+      const hit = (await detector.detect(video))
+        .find((h) => h.format !== "data_matrix" || grocycode(h.rawValue));
       // Accept a code only when two reads in a row agree: a single misread
       // can still pass the check digit.
       if (hit && hit.rawValue === candidate.code && Date.now() - candidate.at < 1000) {
         candidate = { code: null, at: 0 };
         pausedUntil = Date.now() + 1500; // one scan per package
-        await scanned(hit.rawValue, true);
+        const code = grocycode(hit.rawValue);
+        await (code ? scannedGrocycode(code, true) : scanned(hit.rawValue, true));
       } else if (hit) {
         candidate = { code: hit.rawValue, at: Date.now() };
       }
@@ -603,13 +626,15 @@ async function detectLoop() {
   setTimeout(() => requestAnimationFrame(detectLoop), 150);
 }
 
-// One field for both: digits are a barcode, anything else a product name.
+// One field for all: digits are a barcode, grcy:… a Grocycode, anything else a product name.
 $("manual").onsubmit = async (ev) => {
   ev.preventDefault();
   const typed = $("code").value.trim().replace(/\s+/g, " ");
   $("code").value = "";
   if (!typed) return;
   if (/^\d{6,14}$/.test(typed)) return scanned(typed);
+  const code = grocycode(typed);
+  if (code) return scannedGrocycode(code);
   // A Grocy product if the name matches one, otherwise a line with the typed name.
   const product = products.find((p) => (p.name || "").toLowerCase() === typed.toLowerCase());
   const key = product ? `p:${product.id}` : `n:${typed.toLowerCase()}`;

@@ -37,7 +37,7 @@ Counting what is in one **Location** and setting Grocy's stock there to the coun
 _Avoid_: Stocktake, audit, Bestandsabgleich
 
 **Scan list**:
-The barcodes and typed product names collected on the scanner page, each with the number of packages scanned (a fraction for an opened one). From the page the user consumes or opens its products in Grocy right away; the assistant talks about it or books it as the **Inventory** of one **Location**. Booked products leave it. There is one; it stays until the user empties it or the assistant clears it with the user's consent.
+The barcodes, Grocycodes and typed product names collected on the scanner page, each with the number of packages scanned (a fraction for an opened one). From the page the user consumes or opens its products in Grocy right away; the assistant talks about it or books it as the **Inventory** of one **Location**. Booked products leave it. There is one; it stays until the user empties it or the assistant clears it with the user's consent.
 _Avoid_: Scan session, inventory session, Merkliste, watch list, basket
 
 ### Documents

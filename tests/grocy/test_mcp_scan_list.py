@@ -200,6 +200,27 @@ class TestScanList:
         assert [(l["key"], l["count"]) for l in page["lines"]] == [("b:TEST-KEEP", 2.0)]
 
     @pytest.mark.asyncio
+    async def test_product_line_by_id_needs_an_existing_product(
+        self, scan_api, create_product_api, api_delete, name_factory
+    ):
+        """The page sends a scanned Grocycode as a product ID; its label can outlive the product."""
+        name = name_factory("labelled jar")
+        pid = int(create_product_api(name)["id"])
+        try:
+            for _ in range(2):
+                page = await _scan(scan_api, product_id=pid, delta=1)
+            [line] = page["lines"]
+            assert (line["key"], line["product_name"], line["count"], line["stock_amount"]) == (
+                f"p:{pid}", name, 2, 2
+            )
+        finally:
+            api_delete(f"/api/objects/products/{pid}")
+        res = await scan_api.post("list/lines", json={"product_id": pid, "delta": 1})
+        assert res.status_code == 404 and str(pid) in res.json()["error"]
+        # A line left over from the deleted product can still be removed.
+        assert (await _scan(scan_api, product_id=pid, remove=True))["lines"] == []
+
+    @pytest.mark.asyncio
     async def test_off_hint_for_a_misread_barcode(self, scan_api):
         res = await scan_api.get("off/4000000000001")  # wrong check digit: no lookup
         assert res.json()["status"] == "invalid_barcode"

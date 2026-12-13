@@ -7,7 +7,7 @@ until the page empties it, the assistant clears it, or its lines are booked.
 It lives in a JSON file in the data directory, so it survives a restart.
 
 The list holds lines, keyed ``b:<barcode>`` for a scanned barcode,
-``p:<product id>`` for a product picked by name, or ``n:<name>`` for a name
+``p:<product id>`` for a product picked by name or by its Grocycode, or ``n:<name>`` for a name
 the user typed that matches no product (yet). Each line has ``count``, the
 number of packages (a fraction for an opened one), and optionally ``label``,
 a name the user typed to tell unknown barcodes apart (only a hint: the
@@ -409,6 +409,10 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             product_id = None if body.get("product_id") is None else int(body["product_id"])
         except (TypeError, ValueError):
             return JSONResponse({"error": "delta and count must be numbers"}, status_code=400)
+        if product_id is not None and delta > 0 and not any(
+            int(p["id"]) == product_id for p in client.get("/api/objects/products")
+        ):  # a Grocycode of a deleted product
+            return JSONResponse({"error": f"No Grocy product with ID {product_id}"}, status_code=404)
         scans = update_line(
             barcode=str(body.get("barcode") or ""),
             product_id=product_id,

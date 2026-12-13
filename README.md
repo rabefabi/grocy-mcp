@@ -101,7 +101,7 @@ The server itself has no client authentication: put it behind a proxy that check
 
 **Scan signals.** Each camera scan beeps, vibrates and flashes once its result is clear: one high beep and green for a product Grocy knows; two rising beeps and amber for a new code that Open Food Facts knows; a low buzz and red for a code neither knows (also when Open Food Facts is unreachable).
 
-**Scan list.** Scan products as you use them; scanning a code again counts it up. For an opened package, tap the number and pick ¼, ½ or ¾. Products without a barcode go in the same field by name. Then, per product:
+**Scan list.** Scan products as you use them; scanning a code again counts it up. For an opened package, tap the number and pick ¼, ½ or ¾. Products without a barcode go in the same field by name, or scan their Grocycode: the DataMatrix or Code 128 label Grocy makes for a product (`grcy:p:<id>`). It counts one purchase unit of the product, like a product added by name. Then, per product:
 
 - swipe right to **open** it, swipe left to **consume** it in Grocy, or tap it for the buttons *Consume*, *Open*, *Remove* and − / +.
 
