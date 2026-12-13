@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.13.0 – 2026-12-13
+
+### Added
+
+- Scanner page: each line shows its package size and the stock per location; swipe, buttons and *All* show what will be booked beforehand (#56).
+
+### Fixed
+
+- Scanner page: consume no longer fails when less than a full package is left; it takes the started package first and never more than is in stock (#56).
+
 ## 0.12.0 – 2026-12-13
 
 ### Added
