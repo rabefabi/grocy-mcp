@@ -294,11 +294,109 @@ def resolve_lines(client: GrocyClient, scans: dict[str, Any]) -> list[dict[str, 
     return resolved
 
 
+def _entries(client: GrocyClient) -> dict[int, list[dict[str, Any]]]:
+    """Stock entries per product, in the order Grocy uses them: opened, then due first."""
+    per: dict[int, list[dict[str, Any]]] = {}
+    for e in client.get("/api/objects/stock"):
+        per.setdefault(int(e["product_id"]), []).append({
+            "amount": float(e.get("amount") or 0),
+            "open": bool(int(e.get("open") or 0)),
+            "location_id": int(e.get("location_id") or 0),
+            "due": (str(e.get("best_before_date") or ""), str(e.get("purchased_date") or "")),
+        })
+    for entries in per.values():
+        entries.sort(key=lambda e: (not e["open"], e["due"]))
+    return per
+
+
+def _rest(amount: float, package_size: float) -> float:
+    """What is left of the started package in amount; a whole one if none is started."""
+    rest = math.fmod(amount, package_size)
+    close = package_size * 1e-3  # float noise, not a started package
+    return package_size if rest < close or package_size - rest < close else rest
+
+
+def plan_booking(
+    action: str, line: dict[str, Any], entries: list[dict[str, Any]], typed: float | None = None
+) -> dict[str, Any]:
+    """What consume or open books for a resolved line: {amount, packages} or {reason}.
+
+    Consuming takes the started package first: an opened entry, otherwise the
+    fraction left over in stock. Never more than is there; opening only counts
+    unopened stock. typed (an amount entered on the page) replaces the computed one.
+    Both keys are missing when the page has to ask for the amount.
+    """
+    if line["product_id"] is None:
+        return {"reason": "not in Grocy"}
+    total: float = sum((e["amount"] for e in entries), 0.0)
+    available: float = total if action == "consume" else sum((e["amount"] for e in entries if not e["open"]), 0.0)
+    if total <= 0:
+        return {"reason": "no stock"}
+    if available <= 0:
+        return {"reason": "already open"}
+    size = line["per_package"]
+    if typed is not None:
+        amount = typed
+    else:
+        count = line["count"]
+        if not count:
+            return {"reason": "quantity is 0"}
+        if size is None:
+            return {}
+        wanted = float(count * size)
+        if action == "consume" and count >= 1:
+            opened = next((e["amount"] for e in entries if e["open"]), total)
+            wanted += _rest(opened, size) - size
+        amount = min(wanted, available)
+    amount = round(amount, 6)
+    return {"amount": amount, "packages": round(amount / size, 6) if size else None}
+
+
+def _simulate(action: str, amount: float, entries: list[dict[str, Any]]) -> None:
+    """Apply a planned booking to entries, for the preview of several lines."""
+    for e in list(entries):
+        if amount <= 0:
+            break
+        if action == "open" and e["open"]:
+            continue
+        take = min(amount, e["amount"])
+        amount -= take
+        if action == "open":
+            entries.append({**e, "amount": take, "open": True})
+        e["amount"] -= take
+    entries.sort(key=lambda e: (not e["open"], e["due"]))
+
+
+def _location_stock(
+    entries: list[dict[str, Any]], names: dict[Any, str | None]
+) -> list[dict[str, Any]]:
+    per: dict[int, dict[str, Any]] = {}
+    for e in entries:
+        loc = per.setdefault(
+            e["location_id"], {"location_name": names.get(e["location_id"]), "amount": 0.0, "opened": 0.0}
+        )
+        loc["amount"] += e["amount"]
+        loc["opened"] += e["amount"] if e["open"] else 0.0
+    return sorted(
+        ({**l, "amount": round(l["amount"], 6), "opened": round(l["opened"], 6)} for l in per.values() if l["amount"] > 0),
+        key=lambda l: str(l["location_name"] or ""),
+    )
+
+
 def register(mcp: FastMCP, client: GrocyClient) -> None:
     """Register the scanner page and its HTTP API."""
 
     def _for_page(scans: dict[str, Any]) -> dict[str, Any]:
-        return {**scans, "lines": resolve_lines(client, scans)}
+        """The list with each line's stock per location and what consume and open would book."""
+        entries = _entries(client)
+        names = names_by_id(client.get("/api/objects/locations"))
+        lines = resolve_lines(client, scans)
+        for line in lines:
+            own = entries.get(line["product_id"], [])
+            line["stock"] = _location_stock(own, names)
+            for action in ("consume", "open"):
+                line[action] = plan_booking(action, line, own)
+        return {**scans, "lines": lines}
 
     # /scan/ too: Starlette's slash redirect points to an absolute /scan, which
     # loses a proxy's path prefix (Home Assistant Ingress).
@@ -341,16 +439,18 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
     async def scan_list_book(request: Request) -> JSONResponse:
         """Consume or open scan list lines in Grocy; booked lines leave the list.
 
-        Body: {"action": "consume" | "open", "keys": [...], "amounts": {key: amount}}.
-        A line is booked with its amount from amounts (in the stock unit), otherwise
-        with its scans times the package size; lines without a Grocy product, or
-        with neither amount nor package size, are skipped with a reason. Each booked line comes back with
-        its Grocy transaction_id and the stored line, for /list/undo.
+        Body: {"action": "consume" | "open", "keys": [...], "amounts": {key: amount},
+        "preview": false}. A line is booked with its amount from amounts (in the
+        stock unit), otherwise as plan_booking says; lines it cannot book are
+        skipped with a reason. Each booked line comes back with amount, packages
+        and its Grocy transaction_id and stored line, for /list/undo. preview
+        books nothing and returns only booked and skipped.
         """
         body = await request.json()
         action = body.get("action")
         if action not in ("consume", "open"):
             return JSONResponse({"error": "action must be consume or open"}, status_code=400)
+        preview = bool(body.get("preview"))
         keys = [str(k) for k in body.get("keys") or []]
         try:
             amounts = {str(k): float(v) for k, v in (body.get("amounts") or {}).items()}
@@ -360,39 +460,43 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             return JSONResponse({"error": "amounts must be numbers above 0"}, status_code=400)
         stored = scan_list()["lines"]
         lines = {l["key"]: l for l in resolve_lines(client, scan_list())}
+        entries = _entries(client)
         booked, skipped = [], []
         for key in keys:
             line = lines.get(key)
             if line is None:
                 continue
-            name = line["product_name"] or line["name"] or line["barcode"]
-            if line["product_id"] is None:
-                skipped.append({"key": key, "name": name, "reason": "not in Grocy"})
+            name = line["product_name"] or line["name"] or line["label"] or line["barcode"]
+            own = entries.get(line["product_id"], [])
+            plan = plan_booking(action, line, own, amounts.get(key))
+            if "amount" not in plan:
+                skipped.append({"key": key, "name": name, "reason": plan.get("reason", "package size unknown")})
                 continue
-            amount = amounts.get(key, line["stock_amount"])
-            if not amount:
-                skipped.append({"key": key, "name": name, "reason": "package size unknown"})
+            item = {"key": key, "name": name, **plan, "unit_name": line["unit_name"]}
+            if preview:
+                _simulate(action, plan["amount"], own)
+                booked.append(item)
                 continue
             try:
                 rows = client.post(
                     f"/api/stock/products/{line['product_id']}/{action}",
-                    {"amount": amount},
+                    {"amount": plan["amount"]},
                 )
             except Exception as e:
                 skipped.append({"key": key, "name": name, "reason": str(e)})
                 continue
             rows = rows if isinstance(rows, list) else []
             booked.append({
-                "key": key,
-                "name": name,
-                "amount": amount,
-                "unit_name": line["unit_name"],
+                **item,
                 "transaction_id": next(
                     (r.get("transaction_id") for r in rows if r.get("transaction_id")), None
                 ),
                 "line": stored[key],
             })
             remove_lines([key])
+            entries = _entries(client)  # another line may be the same product
+        if preview:
+            return JSONResponse({"booked": booked, "skipped": skipped})
         return JSONResponse(
             {"list": _for_page(scan_list()), "booked": booked, "skipped": skipped}
         )

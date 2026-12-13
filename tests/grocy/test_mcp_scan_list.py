@@ -183,6 +183,47 @@ class TestScanList:
                 api_delete(f"/api/objects/products/{pid}")
 
     @pytest.mark.asyncio
+    async def test_book_takes_the_started_package_first(
+        self, scan_api, call_tool, api_get, api_delete, create_product_api, name_factory, two_locations
+    ):
+        loc_a, _ = two_locations
+        code = f"TEST-{time.time_ns()}"
+        key = f"b:{code}"
+        pid = int(create_product_api(name_factory("list started"))["id"])
+        stock = lambda: float(api_get(f"/api/stock/products/{pid}")["stock_amount"])  # noqa: E731
+        try:
+            added = await call_tool("add_product_barcode", barcode=code, product_id=pid)
+            assert added.get("status") == "success", added
+            purchase = await call_tool("purchase_product", product_id=pid, amount=2.6, location_id=int(loc_a["id"]))
+            assert purchase.get("status") == "success", purchase
+            body = {"action": "consume", "keys": [key]}
+
+            [line] = (await _scan(scan_api, barcode=code, delta=2))["lines"]
+            assert line["consume"]["amount"] == 1.6
+            assert [(s["amount"], s["opened"]) for s in line["stock"]] == [(2.6, 0)]
+            preview = await _post(scan_api, "list/book", {**body, "preview": True})
+            assert (preview["booked"][0]["amount"], stock()) == (1.6, 2.6)
+            done = await _post(scan_api, "list/book", body)
+            assert (done["booked"][0]["packages"], stock()) == (1.6, 1.0)
+
+            # Opened counts unopened stock only; once all is open there is none.
+            await _scan(scan_api, barcode=code, delta=1)
+            await _post(scan_api, "list/book", {"action": "open", "keys": [key]})
+            [line] = (await _scan(scan_api, barcode=code, delta=1))["lines"]
+            assert line["open"] == {"reason": "already open"}
+
+            # More scanned than there is: what is there; then nothing, and the line stays.
+            await _scan(scan_api, barcode=code, count=3)
+            done = await _post(scan_api, "list/book", body)
+            assert (done["booked"][0]["amount"], stock()) == (1.0, 0.0)
+            await _scan(scan_api, barcode=code, delta=1)
+            empty = await _post(scan_api, "list/book", body)
+            assert empty["skipped"][0]["reason"] == "no stock"
+            assert [l["key"] for l in empty["list"]["lines"]] == [key]
+        finally:
+            api_delete(f"/api/objects/products/{pid}")
+
+    @pytest.mark.asyncio
     async def test_book_an_amount_without_package_size(
         self, scan_api, call_tool, api_get, api_post, api_delete, name_factory, two_locations
     ):

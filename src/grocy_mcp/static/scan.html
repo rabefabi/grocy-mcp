@@ -233,7 +233,25 @@ const ident = (l) => (l.key.startsWith("b:") ? { barcode: l.barcode }
 const label = (l) => l.product_name || l.name || l.label || offName(l.barcode) || (l.pending ? "Looking up…" : "Unknown barcode");
 // Consume and open book scans × package size; without a known size they ask for the amount.
 const asksAmount = (l) => !!l.product_id && l.per_package === null;
-const unbookable = (l) => (!l.product_id ? "not in Grocy yet" : !asksAmount(l) && !l.stock_amount ? "quantity is 0" : "");
+// "×" is packages of this line; without a known package size the amount in the stock unit.
+const inPackages = (l, amount) => (l.per_package ? `×${fmt(amount / l.per_package)}` : `${fmt(amount)} ${l.unit_name || ""}`);
+const bookedText = (r) => (r.packages === null ? `${fmt(r.amount)} ${r.unit_name || ""}` : `×${fmt(r.packages)}`);
+const VERB = { consume: "Consume", open: "Open" };
+// What consume or open would do, as computed by the server ({amount, packages}, {reason} or {} to ask).
+const unbookable = (l, action) => l[action]?.reason || "";
+function planText(l, action) {
+  const p = l[action];
+  if (p?.reason) return p.reason[0].toUpperCase() + p.reason.slice(1);
+  return p?.amount === undefined ? `${VERB[action]}…` : `${VERB[action]} ${bookedText({ ...p, unit_name: l.unit_name })}`;
+}
+function stockText(l) {
+  if (!l.product_id || !l.stock) return "";
+  if (!l.stock.length) return "No stock";
+  return l.stock.map((s) => {
+    const open = !s.opened ? "" : s.opened >= s.amount ? " (open)" : ` (${inPackages(l, s.opened).replace("×", "")} open)`;
+    return `${s.location_name} ${inPackages(l, s.amount)}${open}`;
+  }).join(" · ");
+}
 
 function offName(barcode) {
   const o = off[barcode];
@@ -317,11 +335,13 @@ function rowBase(l, highlight) {
   const li = document.createElement("li");
   const zero = !l.count;
   li.className = [l.key === highlight && "flash", zero && "zero", l.pending && "pending"].filter(Boolean).join(" ");
-  li.innerHTML = `<div class="fg"><div class="main"><div class="grow"><div class="name"></div><div class="code"></div><div class="hint"></div></div></div></div>`;
+  li.innerHTML = `<div class="fg"><div class="main"><div class="grow"><div class="name"></div><div class="code"></div><div class="code stock"></div><div class="hint"></div></div></div></div>`;
   const name = li.querySelector(".name");
   name.textContent = label(l);
   name.classList.toggle("unknown", !l.product_name);
-  li.querySelector(".code").textContent = l.barcode || "no barcode";
+  li.querySelector(".code").textContent = [l.barcode || "no barcode",
+    l.per_package && l.package && `× = ${fmt(l.package.amount)} ${l.package.unit_name || ""}`].filter(Boolean).join(" · ");
+  li.querySelector(".stock").textContent = stockText(l);
   li.querySelector(".hint").textContent = hintText(l);
   return li;
 }
@@ -330,8 +350,9 @@ function rowBase(l, highlight) {
 function listRow(l, highlight) {
   const li = rowBase(l, highlight);
   const fg = li.querySelector(".fg");
-  li.insertAdjacentHTML("afterbegin", `<div class="bg"><span class="l">Open</span><span class="r">Consume</span></div>`);
-  if (l.stock_amount) li.querySelector(".code").append(` · ${fmt(l.stock_amount)} ${l.unit_name || ""}`);
+  li.insertAdjacentHTML("afterbegin", `<div class="bg"><span class="l"></span><span class="r"></span></div>`);
+  li.querySelector(".bg .l").textContent = planText(l, "open");
+  li.querySelector(".bg .r").textContent = planText(l, "consume");
   const badge = document.createElement("button");
   badge.className = "badge";
   badge.setAttribute("aria-label", "Edit quantity");
@@ -339,13 +360,14 @@ function listRow(l, highlight) {
   badge.onclick = (ev) => { ev.stopPropagation(); openQty(l); };
   li.querySelector(".main").append(badge);
   if (expanded === l.key) {
-    const why = unbookable(l);
     fg.insertAdjacentHTML("beforeend", `<div class="acts">
-      <button class="consume">Consume</button><button class="open">Open</button><button class="rm">Remove</button>
+      <button class="consume"></button><button class="open"></button><button class="rm">Remove</button>
       <button class="minus" aria-label="Minus one">−</button><button class="plus" aria-label="Plus one">+</button></div>`);
     const q = (c) => fg.querySelector(`.acts .${c}`);
-    q("consume").disabled = q("open").disabled = !!why;
-    if (why) li.querySelector(".hint").textContent ||= `Consume and open: ${why}`;
+    for (const action of ["consume", "open"]) {
+      q(action).textContent = planText(l, action);
+      q(action).disabled = !!unbookable(l, action);
+    }
     q("consume").onclick = () => bookLine("consume", l);
     q("open").onclick = () => bookLine("open", l);
     q("minus").onclick = () => step(l, -1);
@@ -384,10 +406,10 @@ function swipeable(li, fg, l) {
     if (!horizontal) return;
     li.dataset.swiped = "1";  // the click that follows is no tap
     setTimeout(() => delete li.dataset.swiped, 50);
-    const action = dx > 0 ? "open" : "consume", far = Math.abs(dx) > li.offsetWidth * 0.33, why = unbookable(l);
+    const action = dx > 0 ? "open" : "consume", far = Math.abs(dx) > li.offsetWidth * 0.33, why = unbookable(l, action);
     fg.style.transition = "transform .2s";
     fg.style.transform = far && !why && !asksAmount(l) ? `translateX(${Math.sign(dx) * li.offsetWidth}px)` : "";
-    if (far && why) status(`${label(l)}: cannot ${action}, ${why}. Your assistant can sort it out.`);
+    if (far && why) status(`Not booked: ${label(l)} · ${why}`);
     setTimeout(() => {
       swiping = false;
       if (far && !why) bookLine(action, l);
@@ -474,7 +496,8 @@ function snack(text, actionLabel, action) {
 }
 function hideSnack() { $("snack").hidden = true; }
 
-const names = (items) => (items.length > 2 ? `${items.length} products` : items.map((i) => i.name).join(", "));
+const names = (items) => (items.length > 2 ? `${items.length} products` : items.map((i) => `${bookedText(i)} ${i.name}`).join(", "));
+const skippedText = (items) => items.map((s) => `${s.name} · ${s.reason}`).join("; ");
 
 // Consume or open in Grocy; booked lines leave the list, Undo brings both back.
 // amounts: line key -> amount in the stock unit, instead of scans × package size.
@@ -484,9 +507,9 @@ async function book(action, lines, amounts = {}) {
     const r = await api("list/book", { action, keys: lines.map((l) => l.key), amounts });
     list = r.list;
     render();
-    status(r.skipped.length ? `Not booked: ${r.skipped.map((s) => `${s.name} (${s.reason})`).join("; ")}` : "");
+    status(r.skipped.length ? `Not booked: ${skippedText(r.skipped)}` : "");
     if (r.booked.length) {
-      snack(`${action === "consume" ? "Consumed" : "Opened"}: ${names(r.booked)}`, "Undo", () => undo(r.booked));
+      snack(`${action === "consume" ? "Consumed" : "Opened"} ${names(r.booked)}`, "Undo", () => undo(r.booked));
     }
   } catch (e) { status(`Error: ${e.message}`); render(); }
 }
@@ -539,8 +562,19 @@ async function undo(items) {
   } catch (e) { status(`Error: ${e.message}`); }
 }
 
-$("allConsume").onclick = () => confirm(`Consume all ${list.lines.length} products in Grocy?`) && book("consume", list.lines);
-$("allOpen").onclick = () => confirm(`Open all ${list.lines.length} products in Grocy?`) && book("open", list.lines);
+// Confirm with what the server would book and skip, line by line.
+async function bookAll(action) {
+  const lines = list.lines;
+  try {
+    const r = await api("list/book", { action, preview: true, keys: lines.map((l) => l.key) });
+    if (!r.booked.length) return status(`Not booked: ${skippedText(r.skipped)}`);
+    const text = [`${VERB[action]} in Grocy?`, ...r.booked.map((b) => `${bookedText(b)} ${b.name}`),
+      ...(r.skipped.length ? ["", "Not booked:", ...r.skipped.map((s) => `${s.name} · ${s.reason}`)] : [])];
+    if (confirm(text.join("\n"))) await book(action, lines);
+  } catch (e) { status(`Error: ${e.message}`); }
+}
+$("allConsume").onclick = () => bookAll("consume");
+$("allOpen").onclick = () => bookAll("open");
 
 function openQty(line) {
   editing = line;

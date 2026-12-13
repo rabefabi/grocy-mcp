@@ -18,6 +18,8 @@ a phone in the Home Assistant Companion app.
 2. **The page books consume and open directly in Grocy**, per product (swipe or
    button) or for the whole list. The amount is scans × package size; products
    unknown to Grocy or without a known package size are not booked by the page.
+   (Amended by #56: the started package goes first and never more than is in
+   stock is booked; see `plan_booking`.)
 3. **Booked lines leave the list; undo uses Grocy's transaction undo** and puts
    the line back.
 4. **Inventory stays with the assistant.** *Inventory…* on the list moves the
