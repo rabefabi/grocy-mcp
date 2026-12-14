@@ -29,6 +29,7 @@ _PRODUCT_KEEP = {
     "qu_id_purchase",
     "qu_id_consume",
     "min_stock_amount",
+    "treat_opened_as_out_of_stock",
     "default_best_before_days",
     "calories",
     "parent_product_id",
@@ -56,6 +57,9 @@ def _add_names(
     group_names = names_by_id(client.get("/api/objects/product_groups"))
     unit_names = names_by_id(client.get("/api/objects/quantity_units"))
     for product in shaped:
+        product["treat_opened_as_out_of_stock"] = bool(
+            int(product["treat_opened_as_out_of_stock"])
+        )
         product["location_name"] = location_names.get(product.get("location_id"))
         product["product_group_name"] = group_names.get(
             product.get("product_group_id")
@@ -116,8 +120,10 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             location_id, location_name, product_group_id, product_group_name,
             qu_id_stock, qu_stock_name, qu_id_purchase, qu_purchase_name,
             qu_id_consume, qu_consume_name, parent_product_id,
-            parent_product_name, min_stock_amount, default_best_before_days,
-            and calories. A null ID gives a null name. With details, each
+            parent_product_name, min_stock_amount,
+            treat_opened_as_out_of_stock (true: opened stock does not count
+            towards min_stock_amount), default_best_before_days, and
+            calories. A null ID gives a null name. With details, each
             product also carries unit_conversions: id, product_id (null for
             a conversion that applies to all products), from_qu_id,
             from_qu_name, to_qu_id, to_qu_name and factor (1 from unit =

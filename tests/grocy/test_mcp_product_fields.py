@@ -72,6 +72,22 @@ async def test_update_product_stock_fields(
         assert updated["default_consume_location_id"] == int(locations[1]["id"])
         assert updated["default_best_before_days_after_open"] == 60
 
+        for flag in (False, True):
+            result = await call_tool(
+                "update_product",
+                product_id=int(product["id"]),
+                treat_opened_as_out_of_stock=flag,
+            )
+            assert result["product"]["treat_opened_as_out_of_stock"] is flag, result
+            # An update without the parameter leaves the value alone.
+            await call_tool(
+                "update_product", product_id=int(product["id"]), min_stock_amount=1
+            )
+            found = await call_tool("get_products", query=product["name"])
+            assert found["items"][0]["treat_opened_as_out_of_stock"] is flag
+            stored = api_get(f"/api/objects/products/{product['id']}")
+            assert int(stored["treat_opened_as_out_of_stock"]) == int(flag)
+
         mismatch = await call_tool(
             "update_product",
             product_id=int(product["id"]),
@@ -183,3 +199,53 @@ async def test_delete_conversion_removes_both_directions(
         assert product_conversions() == []
     finally:
         api_delete(f"/api/objects/products/{product['id']}")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cumulate", [0, 1])
+@pytest.mark.parametrize("parent_flag", [False, True])
+async def test_child_min_stock_follows_parent_opened_setting(
+    call_tool, api_get, api_post, api_put, api_delete, create_product_api,
+    name_factory, cumulate, parent_flag,
+):
+    """Pins what update_product's docstring says about child products."""
+    parent = create_product_api(name_factory("Cheese"))
+    child = create_product_api(name_factory("Cheese slices"))
+    parent_id, child_id = int(parent["id"]), int(child["id"])
+    try:
+        result = await call_tool(
+            "update_product",
+            product_id=parent_id,
+            treat_opened_as_out_of_stock=parent_flag,
+        )
+        assert result["status"] == "success", result
+        updated = await call_tool(
+            "update_product",
+            product_id=child_id,
+            parent_product_id=parent_id,
+            min_stock_amount=1,
+            # The opposite of the parent's value, so the two can be told apart.
+            treat_opened_as_out_of_stock=not parent_flag,
+        )
+        assert updated["status"] == "success", updated
+        api_put(
+            f"/api/objects/products/{parent_id}",
+            {"cumulate_min_stock_amount_of_sub_products": cumulate},
+        )
+        if cumulate:
+            # Grocy zeroes the children's minimum; the parent's counts instead.
+            await call_tool("update_product", product_id=parent_id, min_stock_amount=1)
+        api_post(f"/api/stock/products/{child_id}/add", {"amount": 1})
+        api_post(f"/api/stock/products/{child_id}/open", {"amount": 1})
+
+        missing = {
+            int(m["id"])
+            for m in api_get("/api/stock/volatile")["missing_products"]
+        }
+        # Grocy reports the parent when it sums its children's minimum stock.
+        reported = parent_id if cumulate else child_id
+        assert (reported in missing) is parent_flag
+    finally:
+        api_post(f"/api/stock/products/{child_id}/consume", {"amount": 1})
+        api_delete(f"/api/objects/products/{child_id}")
+        api_delete(f"/api/objects/products/{parent_id}")

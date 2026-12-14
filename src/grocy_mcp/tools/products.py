@@ -411,6 +411,7 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         calories: float | None = None,
         product_group_id: int | None = None,
         min_stock_amount: float | None = None,
+        treat_opened_as_out_of_stock: bool | None = None,
         move_on_open: bool | None = None,
         default_consume_location_name: str | None = None,
         default_consume_location_id: int | None = None,
@@ -443,6 +444,10 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             parent_product_id: The same by ID.
             min_stock_amount: Minimum stock in the stock unit; below it Grocy
                 lists the product as missing.
+            treat_opened_as_out_of_stock: True: opened stock does NOT count
+                towards min_stock_amount (Grocy's default); False: it counts.
+                For a child product Grocy applies the parent's setting; the
+                child's own value has no effect.
             move_on_open: Move stock to the default consume location when it
                 is opened (e.g. from the pantry to the fridge).
             default_consume_location_name: Where opened stock goes and where
@@ -486,6 +491,8 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
 
         if min_stock_amount is not None:
             payload["min_stock_amount"] = min_stock_amount
+        if treat_opened_as_out_of_stock is not None:
+            payload["treat_opened_as_out_of_stock"] = int(treat_opened_as_out_of_stock)
         if move_on_open is not None:
             payload["move_on_open"] = int(move_on_open)
         if default_best_before_days_after_open is not None:

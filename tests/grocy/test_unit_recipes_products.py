@@ -24,6 +24,7 @@ class FakeGrocyClient:
                 "qu_id_purchase": 1,
                 "qu_id_consume": 1,
                 "location_id": 10,
+                "treat_opened_as_out_of_stock": 1,
             },
             2: {
                 "id": 2,
@@ -32,6 +33,7 @@ class FakeGrocyClient:
                 "qu_id_purchase": 1,
                 "qu_id_consume": 1,
                 "location_id": 10,
+                "treat_opened_as_out_of_stock": 1,
             },
         }
         self.locations: list[dict[str, Any]] = [

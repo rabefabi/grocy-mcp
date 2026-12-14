@@ -118,6 +118,14 @@ def api_post(client: httpx.Client):
 
 
 @pytest.fixture(scope="session")
+def api_put(client: httpx.Client):
+    def _put(path: str, body: dict[str, Any]) -> None:
+        client.put(path, json=body).raise_for_status()
+
+    return _put
+
+
+@pytest.fixture(scope="session")
 def api_delete(client: httpx.Client):
     def _delete(path: str) -> None:
         r = client.delete(path)
