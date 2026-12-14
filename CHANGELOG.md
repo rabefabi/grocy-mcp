@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.14.0 – 2026-12-15
+
+### Added
+
+- `update_product` can set whether opened stock counts towards the minimum stock (`treat_opened_as_out_of_stock`), and `get_products` returns it.
+
 ## 0.13.0 – 2026-12-13
 
 ### Added
