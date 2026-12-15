@@ -314,6 +314,13 @@ def _plan(client: GrocyClient, store: str, total: float, lines: list[ReceiptLine
         entry["amount"] = round(amount, 4)
         entry["_qu"] = stock_qu
         entry["_price"] = line.price / amount
+        if alias_row is not None and alias_row["product_id"] == pid:
+            entry["_matched_alias"] = alias_row
+            entry["_receipt_alias"] = alias_row["barcode"]
+        elif "_learn" in entry:
+            entry["_receipt_alias"] = entry["_learn"]
+        if "_receipt_alias" in entry:
+            entry["_purchase_unit_price"] = line.price / line.quantity
         if line.unit == "piece" and "_learn" in entry and "_no_package" not in entry:
             entry["_alias_amount"] = amount / line.quantity
         if "_learn" in entry:
@@ -355,6 +362,44 @@ def _counts(planned: list[dict[str, Any]]) -> dict[str, int]:
     for entry in planned:
         counts[entry["status"]] = counts.get(entry["status"], 0) + 1
     return counts
+
+
+def _record_aliases(
+    client: GrocyClient, booked: list[dict[str, Any]], store_id: int
+) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+    """Record alias prices for the lines that made it into stock."""
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for entry in booked:
+        if alias := entry.get("_receipt_alias"):
+            groups.setdefault(barcode_key(alias), []).append(entry)
+
+    learned, errors = [], []
+    for entries in groups.values():
+        # Keep the first line's package size and the last booked line's price.
+        first = entries[0]
+        alias = first["_receipt_alias"]
+        last_price = entries[-1]["_purchase_unit_price"]
+        try:
+            if matched := first.get("_matched_alias"):
+                client.put(
+                    f"/api/objects/product_barcodes/{matched['id']}",
+                    {"last_price": last_price},
+                )
+                continue
+            body = {
+                "product_id": first["product_id"],
+                "barcode": alias,
+                "qu_id": first["_qu"],
+                "shopping_location_id": store_id,
+                "last_price": last_price,
+            }
+            if "_alias_amount" in first:
+                body["amount"] = round(first["_alias_amount"], 4)
+            client.post("/api/objects/product_barcodes", body)
+            learned.append({"alias": alias, "product_name": first["product_name"]})
+        except Exception as e:
+            errors.append({"alias": alias, "error": str(e)})
+    return learned, errors
 
 
 def _reduce_shopping_list(
@@ -484,18 +529,21 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         product and the line prices add up to total to the cent; then returns
         status "rejected" with the same per-line result as check_receipt.
         Otherwise each line is booked with its price, the store (created if
-        it does not exist yet), the note and the product's default
-        best-before date and location. Assigned lines remember their printed
-        text as a receipt alias (unless remember_alias is false), so the next
-        receipt resolves them alone. Bought amounts are subtracted from the
-        shopping list, including items of a parent product; items that reach
-        0 are deleted.
+        needed), and the product's default best-before date and location.
+        Each stock entry combines its matching receipt alias note (if any)
+        and the receipt note, in that order, separated by " · " when both
+        are present. Assigned lines learn a receipt alias without a note
+        (unless remember_alias is false). After booking, matched and newly
+        learned receipt aliases store last_price per purchase unit (line
+        price divided by receipt quantity). Bought amounts are subtracted
+        from the shopping list, including items of a parent product; items
+        that reach 0 are deleted.
 
         Args:
             store: Store name as the household calls it, e.g. "REWE"
             total: Receipt total as printed (e.g. the SUMME line)
             lines: The same lines as for check_receipt
-            note: Note on every stock entry, e.g. "REWE 2026-01-15"
+            note: Receipt note to append to a stock entry, e.g. "REWE 2026-01-15"
             document_id: The document upload the lines were read from
                 (get_document_upload). It is deleted once the receipt is
                 booked, so it is not booked twice; with "rejected" or
@@ -509,6 +557,7 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             store {id, name}, store_created, booked (line, text, product_id,
             product_name, amount, unit_name, price per stock unit), skipped
             (line numbers), aliases_learned ({alias, product_name}),
+            alias_errors ({alias, error}) when alias metadata could not be saved,
             shopping_list ({product_id, product_name, removed, left,
             unit_name}; amounts in the product's stock unit), sum,
             document_upload ({id, deleted}; error "not found" for an unknown
@@ -538,8 +587,10 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
                     "price": entry["_price"],
                     "shopping_location_id": shop["id"],
                 }
-                if note:
-                    body["note"] = note
+                matched = entry.get("_matched_alias") or {}
+                stock_note = " · ".join(part for part in (matched.get("note"), note) if part)
+                if stock_note:
+                    body["note"] = stock_note
                 client.post(f"/api/stock/products/{entry['product_id']}/add", body)
                 booked.append(entry)
         except Exception as e:
@@ -572,25 +623,7 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         if "store" not in result:
             return result
 
-        learned, alias_errors, seen = [], [], set()
-        for entry in booked:
-            alias = entry.get("_learn")
-            if not alias or barcode_key(alias) in seen:
-                continue
-            seen.add(barcode_key(alias))
-            body = {
-                "product_id": entry["product_id"],
-                "barcode": alias,
-                "qu_id": entry["_qu"],
-                "shopping_location_id": result["store"]["id"],
-            }
-            if "_alias_amount" in entry:
-                body["amount"] = round(entry["_alias_amount"], 4)
-            try:
-                client.post("/api/objects/product_barcodes", body)
-                learned.append({"alias": alias, "product_name": entry["product_name"]})
-            except Exception as e:
-                alias_errors.append({"alias": alias, "error": str(e)})
+        learned, alias_errors = _record_aliases(client, booked, result["store"]["id"])
         result["aliases_learned"] = learned
         if alias_errors:
             result["alias_errors"] = alias_errors

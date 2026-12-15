@@ -145,6 +145,69 @@ async def test_known_alias_with_package_amount_and_skipped_deposit(
     assert {e["shopping_location_id"] for e in entries} == {result["store"]["id"]}
 
 
+async def test_receipt_alias_notes_and_last_purchase_unit_prices(
+    call_tool, api_get, api_post, make_product, store
+):
+    jar = make_product("Willow jar", stock_unit="g")
+    pear = make_product("Copper pear")
+    pouch = make_product("Meadow pouch", stock_unit="g")
+    alias_note = "Orchard series, 200 g jar"
+    receipt_note = "Fictional Market 2026-04-18"
+    for product, text, package, note in (
+        (jar, "WILLOW JAR", 200, alias_note),
+        (pear, "COPPER PEAR", 1, None),
+    ):
+        body = {
+            "product_id": product["id"],
+            "barcode": alias_for(store, text),
+            "qu_id": product["qu_id_stock"],
+            "amount": package,
+        }
+        if note is not None:
+            body["note"] = note
+        api_post("/api/objects/product_barcodes", body)
+
+    products = [jar, pear, pouch]
+    lines = [
+        {"text": "willow  jar", "price": 6.00, "quantity": 3},
+        {"text": "COPPER PEAR", "price": 3.50, "quantity": 2},
+        {
+            "text": "MEADOW POUCH",
+            "price": 8.40,
+            "quantity": 2,
+            "product_id": pouch["id"],
+            "amount": 800,
+        },
+    ]
+    before = [_barcodes(api_get, p["id"]) for p in products]
+    plan = await call_tool("check_receipt", store=store, total=17.90, lines=lines)
+    assert plan["ok"] is True, plan
+    assert [line["amount"] for line in plan["lines"]] == [600, 2, 800]
+    assert [_barcodes(api_get, p["id"]) for p in products] == before
+    assert all(not _stock(api_get, p["id"]) for p in products)
+
+    booked = await call_tool(
+        "purchase_receipt", store=store, total=17.90, lines=lines, note=receipt_note
+    )
+    assert booked["status"] == "booked", booked
+    assert "alias_errors" not in booked, booked
+    assert [entry["alias"] for entry in booked["aliases_learned"]] == [
+        alias_for(store, "MEADOW POUCH")
+    ]
+    for product, stock_note, amount, stock_price, alias_price, saved_note in (
+        (jar, f"{alias_note} · {receipt_note}", 600, 0.01, 2.00, alias_note),
+        (pear, receipt_note, 2, 1.75, 1.75, None),
+        (pouch, receipt_note, 800, 0.0105, 4.20, None),
+    ):
+        [entry] = _stock(api_get, product["id"])
+        assert entry["note"] == stock_note
+        assert float(entry["amount"]) == amount
+        assert float(entry["price"]) == pytest.approx(stock_price)
+        [barcode] = _barcodes(api_get, product["id"])
+        assert float(barcode["last_price"]) == pytest.approx(alias_price)
+        assert (barcode.get("note") or None) == saved_note
+
+
 async def test_assigned_line_learns_alias_and_next_receipt_resolves_it(
     call_tool, api_get, make_product, store
 ):
