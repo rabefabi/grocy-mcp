@@ -192,6 +192,8 @@ This section is the rule for units and product cuts; other skills refer to it.
 
 If an existing product is tracked in the wrong unit (mustard in ml instead of g, home-made pickles in g instead of jars), change it with `update_product(qu_stock_name=...)` instead of creating a second product; see `update_product` above for the stock condition.
 
+After a stock unit change, the quick consume and quick open amounts (the buttons in Grocy's stock overview) need a reset: Grocy converts them too, so 1 g becomes 0.004 jar. The tools can't set them, so ask the user to set both to 1 in the product's settings in Grocy.
+
 ### One Product, a Parent with Children, or Separate Products
 
 Ask in this order:
