@@ -49,6 +49,20 @@ def _resolve_location(
     )
 
 
+def _resolve_store(client: GrocyClient, store_name: str) -> dict[str, Any]:
+    """{id} of the store with this name ("" gives None), or {error, suggestions}."""
+    if not store_name.strip():
+        return {"id": None}
+    store = find_store(client, store_name)
+    if store is None:
+        stores = client.get("/api/objects/shopping_locations")
+        return {
+            "error": f"Store '{store_name.strip()}' not found",
+            "suggestions": sorted(str(s["name"]) for s in stores),
+        }
+    return {"id": int(store["id"])}
+
+
 def _resolve_unit_id(client: GrocyClient, unit_name: str) -> dict[str, Any]:
     """Resolve a quantity unit by name.
 
@@ -250,6 +264,7 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         description: str = "",
         min_stock_amount: float | None = None,
         purchase_to_stock_factor: float | None = None,
+        store_name: str = "",
     ) -> dict[str, Any]:
         """
         Create a new Grocy product.
@@ -278,6 +293,10 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
                 750 for a 750 g pack when stocked in g. Required in practice
                 when the purchase unit differs from the stock unit: Grocy
                 otherwise sets 1 purchase unit = 1 stock unit.
+            store_name: Default store, where the product is usually bought
+                (an existing Grocy shopping location; exact name, ignoring
+                case). An unknown one gives an error with the store names in
+                suggestions.
 
         Returns:
             status and product (Grocy's create response). warnings lists
@@ -307,6 +326,10 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         if not resolved["ok"]:
             return {"status": "error", **resolution_error(resolved)}
         resolved_location_id = resolved["id"]
+
+        store = _resolve_store(client, store_name)
+        if "error" in store:
+            return {"status": "error", **store}
 
         units = client.get("/api/objects/quantity_units")
         fallback_unit_id = int(units[0]["id"]) if units else None
@@ -379,6 +402,8 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             payload["description"] = description
         if min_stock_amount is not None:
             payload["min_stock_amount"] = min_stock_amount
+        if store["id"] is not None:
+            payload["shopping_location_id"] = store["id"]
 
         try:
             created = client.post("/api/objects/products", payload)
@@ -442,6 +467,7 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         qu_purchase_name: str | None = None,
         qu_consume_name: str | None = None,
         purchase_to_stock_factor: float | None = None,
+        store_name: str | None = None,
     ) -> dict[str, Any]:
         """
         Update an existing Grocy product.
@@ -483,6 +509,8 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
                 250 for a 250 g pack when stocked in g; sets or corrects the
                 product's conversion. Needs a purchase unit other than the
                 stock unit.
+            store_name: Default store (an existing Grocy shopping location;
+                exact name, ignoring case); "" clears it.
 
         Returns:
             status "success" with the updated product, shaped like an entry
@@ -516,6 +544,12 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             return {"status": "error", **resolution_error(resolved)}
         if resolved["id"] is not None:
             payload["default_consume_location_id"] = int(resolved["id"])
+
+        if store_name is not None:
+            store = _resolve_store(client, store_name)
+            if "error" in store:
+                return {"status": "error", **store}
+            payload["shopping_location_id"] = store["id"]
 
         if min_stock_amount is not None:
             payload["min_stock_amount"] = min_stock_amount

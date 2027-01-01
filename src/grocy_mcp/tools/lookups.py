@@ -42,6 +42,7 @@ _PRODUCT_DETAILS_KEEP = _PRODUCT_KEEP | {
     "default_best_before_days_after_open",
     "quick_consume_amount",
     "quick_open_amount",
+    "shopping_location_id",
 }
 
 _CONVERSION_KEEP = {"id", "product_id", "from_qu_id", "to_qu_id", "factor"}
@@ -66,6 +67,9 @@ def _add_names(
     location_names = names_by_id(client.get("/api/objects/locations"))
     group_names = names_by_id(client.get("/api/objects/product_groups"))
     unit_names = names_by_id(client.get("/api/objects/quantity_units"))
+    store_names: dict[Any, Any] = {}
+    if any("shopping_location_id" in product for product in shaped):
+        store_names = names_by_id(client.get("/api/objects/shopping_locations"))
     for product in shaped:
         product["treat_opened_as_out_of_stock"] = bool(
             int(product["treat_opened_as_out_of_stock"])
@@ -76,6 +80,9 @@ def _add_names(
             product["default_consume_location_name"] = location_names.get(
                 product["default_consume_location_id"]
             )
+        if "shopping_location_id" in product:
+            product["store_id"] = product.pop("shopping_location_id")
+            product["store_name"] = store_names.get(product["store_id"])
         product["product_group_name"] = group_names.get(
             product.get("product_group_id")
         )
@@ -148,7 +155,7 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             default_consume_location_name,
             default_best_before_days_after_open, quick_consume_amount and
             quick_open_amount (the buttons in Grocy's stock overview, in the
-            stock unit); global_unit_conversions next to items lists the
+            stock unit), and store_id and store_name (the default store); global_unit_conversions next to items lists the
             conversions that apply to all products (product_id null). A
             barcode lookup always includes barcodes.
         """
