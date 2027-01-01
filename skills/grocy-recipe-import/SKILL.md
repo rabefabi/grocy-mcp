@@ -48,12 +48,16 @@ Load the **grocy-household-profile** skill for: quantity units (to match ingredi
 
 ### Document Uploads
 
-- `list_document_uploads()` — the PDFs the user uploaded on the scanner page (`id`, `file_name`, `uploaded_at`, `read_at`: null until read, `first_line`), newest first.
-- `get_document_upload(id=...)` — the text of one upload, pages under `--- page N ---` separators, and marks it read.
+- `list_document_uploads()` — the PDFs and photos the user uploaded on the scanner page (`id`, `file_name`, `uploaded_at`, `read_at`: null until read, `first_line`; a photo has `photo: true` instead), newest first.
+- `get_document_upload(id=...)` — the text of one upload, pages under `--- page N ---` separators, and marks it read. A photo comes as an image.
 
-## Workflow: Import from a PDF
+## Workflow: Import from a PDF or Photos
 
-Read a recipe PDF the user shares yourself if you can. If it does not reach you (some chat clients do not pass attachments on), or the user says "I uploaded the recipe": call `list_document_uploads()`, take the newest unread upload (with several, ask which one by `file_name` and `first_line`), read it with `get_document_upload(id=...)` and continue as for a recipe text (see "Create from Text/Dictation"). Nothing to read yet: ask the user to upload the PDF on the scanner page (*Upload PDF*). A scan or photo has no text and is refused there: the user sends it as a photo instead. The upload expires after 3 days; there is nothing to delete.
+Read a recipe PDF or photo the user shares yourself if you can. If it does not reach you (some chat clients do not pass attachments on), or the user says "I uploaded the recipe": call `list_document_uploads()`, take the newest unread upload (with several, ask which one by `file_name` and `first_line`), read it with `get_document_upload(id=...)` and continue as for a recipe text (see "Create from Text/Dictation"). Nothing to read yet: ask the user to upload the PDF or photos on the scanner page (*Upload*). The upload expires after 3 days; there is nothing to delete.
+
+Each photo is its own upload. Photos uploaded within a few minutes usually show one recipe, its first page uploaded first: read them all before you create it. If their content shows several recipes, create each one.
+
+When every ingredient is clear, create the recipe right away and then sum it up; it can still be changed in Grocy. If you have to ask something first, open the photos again before you create the recipe: you may no longer see them, and amounts must come from the page, not from memory.
 
 ## Workflow: Import from URL
 

@@ -130,10 +130,11 @@
 </section>
 
 <section id="docs" hidden>
-  <h2>Upload PDF</h2>
-  <p class="hint">Your assistant reads the text of the PDF; the file itself is not kept.</p>
-  <button id="uploadBtn" class="primary bigbtn">Choose PDF</button>
-  <input id="docFile" type="file" accept="application/pdf,.pdf" hidden>
+  <h2>Upload</h2>
+  <p class="hint">PDFs or photos for your assistant, such as receipts and recipes. Take several photos of a long receipt, top to bottom. Uploads are deleted after 3 days.</p>
+  <button id="uploadBtn" class="primary bigbtn">Choose PDF or photos</button>
+  <!-- Photo types by name, not image/*: iPhones then convert HEIC to JPEG. -->
+  <input id="docFile" type="file" accept="application/pdf,.pdf,image/jpeg,image/png,image/webp" multiple hidden>
   <div id="docStatus" class="hint"></div>
   <pre id="docPreview" hidden></pre>
   <ul id="docList"></ul>
@@ -152,7 +153,7 @@
 <dialog id="drawer">
   <nav>
     <button data-go="">Scan list<small>Scan, then consume, open or count</small></button>
-    <button data-go="docs">Upload PDF<small>Receipts, recipes for your assistant</small></button>
+    <button data-go="docs">Upload<small>Receipts, recipes for your assistant</small></button>
     <hr>
     <button id="newListBtn">Empty the scan list</button>
   </nav>
@@ -305,7 +306,7 @@ function go(hash) {
 function route() {
   const name = location.hash.slice(1) === "docs" ? "docs" : "scan";
   show(name);
-  $("title").textContent = name === "docs" ? "Upload PDF" : "Scan list";
+  $("title").textContent = name === "docs" ? "Upload" : "Scan list";
   if (name === "scan") { render(); lookupUnknown(); if (!stream) startCamera(); } else stopCamera();
   if (name === "docs") loadDocs();
 }
@@ -757,8 +758,8 @@ $("newListBtn").onclick = async () => {
   catch (e) { status(`Error: ${e.message}`); }
 };
 
-// Document uploads: the PDF goes as the raw body; the server keeps its text for 3 days.
-const MAX_PDF = 10 * 1024 * 1024;
+// Document uploads: each file goes as the raw body; the server keeps a PDF's text or a shrunk photo for 3 days.
+const MAX_FILE = 10 * 1024 * 1024;
 const when = (iso) => new Date(iso).toLocaleString(undefined, { dateStyle: "short", timeStyle: "short" });
 function docMessage(text) { $("docStatus").textContent = text; }
 async function docCall(path, init) {
@@ -779,7 +780,8 @@ async function loadDocs() {
       first.textContent = d.first_line || d.file_name;
       const meta = document.createElement("div");
       meta.className = "meta";
-      meta.textContent = `${when(d.uploaded_at)} · ${d.file_name} · ${d.pages} p., ${fmt(d.chars)} characters`;
+      meta.textContent = d.photo ? `${when(d.uploaded_at)} · Photo`
+        : `${when(d.uploaded_at)} · ${d.file_name} · ${d.pages} p., ${fmt(d.chars)} characters`;
       text.append(first, meta);
       const rm = document.createElement("button");
       rm.className = "rm";
@@ -791,7 +793,7 @@ async function loadDocs() {
         try { await docCall(`documents/${d.id}`, { method: "DELETE" }); $("docPreview").hidden = true; loadDocs(); }
         catch (e) { docMessage(`Error: ${e.message}`); }
       };
-      li.onclick = async () => {
+      if (!d.photo) li.onclick = async () => {
         try { showPreview((await docCall(`documents/${d.id}`)).text); }
         catch (e) { docMessage(`Error: ${e.message}`); }
       };
@@ -806,22 +808,27 @@ function showPreview(text) {
 }
 $("uploadBtn").onclick = () => $("docFile").click();
 $("docFile").onchange = async () => {
-  const file = $("docFile").files[0];
+  const files = [...$("docFile").files];
   $("docFile").value = "";
-  if (!file) return;
+  if (!files.length) return;
   $("docPreview").hidden = true;
-  if (file.size > MAX_PDF) return docMessage("The file is larger than 10 MB");
-  docMessage("Uploading…");
-  try {
-    const d = await docCall("documents", {
-      method: "POST",
-      headers: { "Content-Type": "application/pdf", "X-File-Name": encodeURIComponent(file.name) },
-      body: file,
-    });
-    docMessage(`Uploaded ${d.file_name}: ${fmt(d.chars)} characters. Tell your assistant.`);
-    showPreview(d.preview);
-    loadDocs();
-  } catch (e) { docMessage(e.message); }
+  const failed = [];
+  // One after the other, so the list keeps the order of the pages.
+  for (const [i, file] of files.entries()) {
+    docMessage(`Uploading ${i + 1} of ${files.length}…`);
+    try {
+      if (file.size > MAX_FILE) throw new Error("The file is larger than 10 MB");
+      const d = await docCall("documents", {
+        method: "POST",
+        headers: { "Content-Type": file.type || "application/octet-stream", "X-File-Name": encodeURIComponent(file.name) },
+        body: file,
+      });
+      if (!d.photo) showPreview(d.preview);
+    } catch (e) { failed.push(`${file.name}: ${e.message}`); }
+  }
+  const done = files.length - failed.length;
+  docMessage([...failed, ...(done ? [`Uploaded ${done} of ${files.length}. Tell your assistant.`] : [])].join(" · "));
+  loadDocs();
 };
 
 // Start: the scan list with the camera on.

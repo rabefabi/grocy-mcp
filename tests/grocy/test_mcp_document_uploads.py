@@ -5,6 +5,7 @@ Fixture PDFs are generated here with invented content; no real receipt is used.
 
 from __future__ import annotations
 
+import base64
 import io
 import json
 from datetime import datetime, timedelta, timezone
@@ -12,6 +13,7 @@ from urllib.parse import quote
 
 import httpx
 import pytest
+from PIL import Image
 from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
@@ -53,6 +55,17 @@ def make_pdf(pages: list[list[str]]) -> bytes:
             })
     out = io.BytesIO()
     writer.write(out)
+    return out.getvalue()
+
+
+def make_photo() -> bytes:
+    """A phone photo held upright: stored sideways (red half left) with an EXIF note to turn it clockwise."""
+    photo = Image.new("RGB", (4000, 3000), "blue")
+    photo.paste("red", (0, 0, 2000, 3000))
+    exif = Image.Exif()
+    exif[0x0112] = 6  # Orientation: rotate 90° clockwise to show
+    out = io.BytesIO()
+    photo.save(out, "JPEG", exif=exif)
     return out.getvalue()
 
 
@@ -113,6 +126,12 @@ class TestUploadEndpoint:
         assert broken.status_code == 400
         assert not stored.exists()
 
+    async def test_damaged_photo_is_rejected(self, docs_api, stored):
+        res = await upload(docs_api, make_photo()[:5000], "page.jpg")
+        assert res.status_code == 400
+        assert "readable photo" in res.json()["error"]
+        assert not stored.exists()
+
     async def test_file_over_10_mb_is_rejected(self, docs_api, stored):
         big = make_pdf([EBON]) + b"\n%" + b"x" * document_uploads.MAX_BYTES
         res = await upload(docs_api, big)
@@ -153,6 +172,27 @@ class TestTools:
         assert "SUMME" in doc["text"] and doc["chars"] == len(doc["text"])
         [item] = (await call_tool("list_document_uploads"))["uploads"]
         assert item["read_at"] == doc["read_at"]
+
+    async def test_photo_comes_as_an_upright_image(self, docs_api, call_tool, mcp_app):
+        res = await upload(docs_api, make_photo(), "page.jpg")
+        assert res.status_code == 200, res.text
+        uploaded = res.json()
+        [item] = (await call_tool("list_document_uploads"))["uploads"]
+        assert item == {
+            "id": uploaded["id"],
+            "file_name": "page.jpg",
+            "uploaded_at": uploaded["uploaded_at"],
+            "read_at": None,
+            "photo": True,
+        }
+
+        entry, image = await mcp_app.call_tool("get_document_upload", {"id": uploaded["id"]})
+        assert json.loads(entry.text)["read_at"] is not None
+        assert image.type == "image" and image.mimeType == "image/jpeg"
+        photo = Image.open(io.BytesIO(base64.b64decode(image.data)))
+        assert photo.size == (1176, 1568) and not photo.getexif()
+        top, bottom = photo.getpixel((588, 100)), photo.getpixel((588, 1460))
+        assert top[0] > 200 and bottom[2] > 200  # red on top: turned the right way
 
     async def test_long_text_is_truncated(self, docs_api, call_tool):
         rows = [f"LINE {n:04d} " + "x" * 100 for n in range(1000)]

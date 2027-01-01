@@ -1,22 +1,25 @@
 """
-Document uploads: PDFs the user uploaded on the scanner page so the assistant
-can read them (a receipt, a recipe, anything with a text layer).
+Document uploads: PDFs and photos the user uploaded on the scanner page so the
+assistant can read them (a receipt, a recipe, anything else).
 
-The page sends the file over a small HTTP API; the server keeps only its text,
-never the PDF, in one JSON file in the data directory (it survives a restart).
+The page sends the file over a small HTTP API; the server keeps only the text
+of a PDF or a shrunk copy of a photo, never the file itself, in one JSON file
+in the data directory (it survives a restart).
 The MCP tools ``list_document_uploads`` and ``get_document_upload`` read it,
 and ``purchase_receipt`` deletes an upload once it is booked. An upload
 expires ``EXPIRES_AFTER`` after its upload time; expired ones are dropped on
-the next access. The server extracts text and nothing else: it does not parse
-receipts, dates or stores.
+the next access. The server does not parse receipts, dates or stores, and it
+does not read photos (no OCR): the assistant looks at them (ADR-064).
 
 Each upload: ``id``, ``file_name``, ``uploaded_at``, ``read_at`` (None until
 ``get_document_upload`` reads it), ``text`` (pages joined with
-``--- page N ---`` separators), ``pages``, ``chars``.
+``--- page N ---`` separators), ``pages``, ``chars``. A photo has an empty
+``text`` and its JPEG, base64-encoded, in ``photo``.
 """
 
 from __future__ import annotations
 
+import base64
 import io
 import json
 import logging
@@ -27,6 +30,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote
 
+from PIL import Image, ImageOps
 from pypdf import PdfReader
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
@@ -44,6 +48,7 @@ _lock = threading.Lock()
 MAX_BYTES = 10 * 1024 * 1024
 EXPIRES_AFTER = timedelta(days=3)
 PREVIEW_LINES = 12
+PHOTO_PIXELS = 1568  # longest side; some clients halve anything larger, which costs more detail
 
 
 class UploadError(Exception):
@@ -90,8 +95,6 @@ def extract_text(data: bytes) -> tuple[str, int]:
 
     Raises UploadError for a file that is not a readable PDF or has no text layer.
     """
-    if b"%PDF-" not in data[:1024]:
-        raise UploadError("This is not a PDF file")
     try:
         reader = PdfReader(io.BytesIO(data))
         texts = [(page.extract_text() or "").strip("\n") for page in reader.pages]
@@ -99,24 +102,46 @@ def extract_text(data: bytes) -> tuple[str, int]:
         log.warning("Cannot read uploaded PDF: %s", e)
         raise UploadError("Cannot read this PDF (damaged or password protected)") from e
     if not any(t.strip() for t in texts):
-        raise UploadError("No text in this PDF – send it to your assistant as a photo")
+        raise UploadError("No text in this PDF – upload a photo of it instead")
     text = "\n".join(f"--- page {n} ---\n{t}" for n, t in enumerate(texts, 1))
     return text, len(texts)
 
 
+def shrink_photo(data: bytes) -> bytes:
+    """The photo as an upright, smaller JPEG without its metadata (such as the location).
+
+    Raises UploadError for a file that is not a readable photo.
+    """
+    out = io.BytesIO()
+    try:
+        photo = Image.open(io.BytesIO(data), formats=("JPEG", "PNG", "WEBP"))
+        photo.thumbnail((PHOTO_PIXELS, PHOTO_PIXELS))
+        ImageOps.exif_transpose(photo).convert("RGB").save(out, "JPEG", quality=85)
+    except Exception as e:
+        log.warning("Cannot read uploaded photo: %s", e)
+        raise UploadError("This is not a PDF or a readable photo (JPEG, PNG, WebP)") from e
+    return out.getvalue()
+
+
 def add_upload(file_name: str, data: bytes) -> dict[str, Any]:
-    """Store the text of a PDF as a new upload. Raises UploadError; nothing is stored then."""
+    """Store the text of a PDF, or a photo, as a new upload. Raises UploadError; nothing is stored then."""
     if len(data) > MAX_BYTES:
         raise UploadError("The file is larger than 10 MB")
-    text, pages = extract_text(data)
+    photo = {}
+    if b"%PDF-" in data[:1024]:
+        text, pages = extract_text(data)
+    else:
+        text, pages = "", 1
+        photo = {"photo": base64.b64encode(shrink_photo(data)).decode()}
     upload = {
         "id": uuid.uuid4().hex[:12],
-        "file_name": " ".join(file_name.split())[:200] or "document.pdf",
+        "file_name": " ".join(file_name.split())[:200] or "document",
         "uploaded_at": _now().isoformat(timespec="seconds"),
         "read_at": None,
         "text": text,
         "pages": pages,
         "chars": len(text),
+        **photo,
     }
     with _lock:
         uploads = _load()
@@ -126,12 +151,12 @@ def add_upload(file_name: str, data: bytes) -> dict[str, Any]:
 
 
 def summary(upload: dict[str, Any]) -> dict[str, Any]:
-    """An upload without its text, with its first non-empty line."""
+    """An upload without its content: a PDF with its first non-empty line, a photo marked as one."""
+    entry = {k: upload[k] for k in ("id", "file_name", "uploaded_at", "read_at")}
+    if "photo" in upload:
+        return {**entry, "photo": True}
     return {
-        "id": upload["id"],
-        "file_name": upload["file_name"],
-        "uploaded_at": upload["uploaded_at"],
-        "read_at": upload["read_at"],
+        **entry,
         "first_line": first_line(upload["text"]),
         "pages": upload["pages"],
         "chars": upload["chars"],
@@ -188,7 +213,7 @@ def register(mcp: FastMCP) -> None:
 
     @mcp.custom_route("/scan/api/documents", methods=["POST"])
     async def documents_upload(request: Request) -> JSONResponse:
-        """The PDF as raw body; its name URL-encoded in the X-File-Name header."""
+        """The PDF or photo as raw body; its name URL-encoded in the X-File-Name header."""
         name = unquote(request.headers.get("x-file-name", ""))
         try:
             data = await _read_body(request)

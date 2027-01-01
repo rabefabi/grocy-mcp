@@ -21,7 +21,7 @@ them an eBon PDF cannot reach the **Receipt import** at all.
 2. **Text only, no parsing.** The server does not turn the text into
    **Receipt lines**, extract a date or store, or mask numbers. The assistant
    reads the lines as before, so ADR-059 point 2 stands and the server stays
-   store-neutral.
+   store-neutral. (Amended by ADR-064: photos are kept as images.)
 3. **An additional way in.** Assistants that read PDFs, photos or pasted text
    themselves keep doing so; every tool works without a document upload.
 4. **Booking cleans up.** `purchase_receipt` takes an optional `document_id` and
