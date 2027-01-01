@@ -39,6 +39,8 @@ _MEASURE_NAMES = _KG_NAMES | {
 # Stock units in which one article may hold several (10 slices); a can or a jar is one.
 _PIECE_NAMES = {"piece", "pieces", "pc", "pcs", "stueck", "stk", "st"}
 _FOLD = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "ß": "ss"})
+# Words in Korean, Japanese or Chinese script, where two letters already name a product.
+_CJK_WORD = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7a3]{2,}")
 
 
 class ReceiptLine(BaseModel):
@@ -107,23 +109,29 @@ def _fold(text: str) -> str:
     return text.casefold().translate(_FOLD)
 
 
+def _words(text: str) -> list[str]:
+    """The words of a folded text that are long enough to compare."""
+    return [
+        w for w in re.split(r"[^\w]+", text) if len(w) >= 4 or _CJK_WORD.fullmatch(w)
+    ]
+
+
 def _candidates(products: list[dict[str, Any]], text: str, limit: int = 3) -> list[dict[str, Any]]:
     """Products whose name resembles the printed text, best first.
 
     Compares the whole text with the whole name, and every word of the text
     with every word of the name: receipt texts are abbreviated
     (``KAESE GERIEB.``) and compound words hide the product (``VOLLKORNBROT``).
-    Words shorter than 4 letters are ignored.
+    Words shorter than 4 letters are ignored, in Korean, Japanese and Chinese
+    script those shorter than 2.
     """
-    words = [w for w in re.split(r"[^\w]+", _fold(text)) if len(w) >= 4]
+    words = _words(_fold(text))
     scored = []
     for product in products:
         name = _fold(str(product.get("name") or ""))
         score = SequenceMatcher(None, _fold(text), name).ratio()
         for w in words:
-            for n in re.split(r"[^\w]+", name):
-                if len(n) < 4:
-                    continue
+            for n in _words(name):
                 ratio = SequenceMatcher(None, w, n).ratio()
                 if n.startswith(w) or w.startswith(n) or n in w:
                     ratio = max(ratio, 0.85)
