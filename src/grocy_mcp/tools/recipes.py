@@ -390,7 +390,7 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
     @mcp.tool(annotations=READ_ONLY)
     def get_recipes(
         query: str = "", details: bool = False, recipe_id: int | None = None
-    ) -> list[dict[str, Any]]:
+    ) -> list[dict[str, Any]] | dict[str, Any]:
         """
         Search or list recipes by name.
 

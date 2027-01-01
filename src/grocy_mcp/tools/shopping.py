@@ -79,7 +79,7 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
     """Register shopping list tools."""
 
     @mcp.tool(annotations=READ_ONLY)
-    def get_shopping_list() -> list[dict[str, Any]]:
+    def get_shopping_list() -> list[dict[str, Any]] | dict[str, Any]:
         """
         Get the current shopping list.
 

@@ -39,7 +39,9 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
     """Register meal planning tools."""
 
     @mcp.tool(annotations=READ_ONLY)
-    def get_meal_plan(start_date: str = "", end_date: str = "") -> list[dict[str, Any]]:
+    def get_meal_plan(
+        start_date: str = "", end_date: str = ""
+    ) -> list[dict[str, Any]] | dict[str, Any]:
         """
         Get the meal plan for a date range.
 

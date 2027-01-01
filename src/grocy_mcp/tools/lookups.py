@@ -208,7 +208,7 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         return result
 
     @mcp.tool(annotations=READ_ONLY)
-    def get_master_data() -> dict[str, list[dict[str, Any]]]:
+    def get_master_data() -> dict[str, Any]:
         """
         List the storage locations, quantity units and product groups.
 
