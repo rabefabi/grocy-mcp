@@ -464,11 +464,12 @@ class TestFreeText:
         assert new["item_id"] != first["item_id"]
 
     @pytest.mark.asyncio
-    async def test_unknown_product_names_free_text(self, call_tool, list_rows):
+    async def test_unknown_product_names_free_text(self, call_tool, list_rows, product):
         before = list_rows()
-        result = await call_tool("add_to_shopping_list", product_name="Xylophonwachs")
-        assert result["status"] == "error", result
-        assert "free_text" in result["suggestion"]
+        for name in ("Xylophonwachs", "Käse"):  # nothing similar, only similar
+            result = await call_tool("add_to_shopping_list", product_name=name)
+            assert result["status"] == "error", result
+            assert "free_text" in result["suggestion"]
         assert list_rows() == before
 
     @pytest.mark.asyncio

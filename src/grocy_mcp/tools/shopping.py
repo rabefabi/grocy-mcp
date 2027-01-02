@@ -215,10 +215,10 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         resolved_product = _resolve_list_product(client, product_name, product_id)
         if not resolved_product["ok"]:
             error = {"status": "error", **resolution_error(resolved_product)}
-            if error["error"].startswith("No product found"):
+            if product_name and product_id is None:
                 error["suggestion"] = (
-                    "No product has a similar name. Check the spelling, or pass "
-                    "free_text for a one-off item that needs no product"
+                    "Use the exact name or product_id of a match. If none of them is "
+                    "meant, pass free_text for a one-off item that needs no product"
                 )
             return error
         product_id = int(resolved_product["id"])

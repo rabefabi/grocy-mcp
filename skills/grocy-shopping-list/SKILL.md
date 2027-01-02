@@ -102,7 +102,7 @@ Agent: add_to_shopping_list(product_name="Eggs", amount=1, note="free-range")
 Always try `product_name` first. It is never turned into free text by itself, so a typo does not end up on the list. If it returns an error:
 
 1. **`No product found`**: nothing is similar. The `matches` are only the nearest names with a low `score`; ignore them. Add it as free text without asking.
-2. **`No confident product match` or `Ambiguous product name`**: read the `matches`. If one could be what the user means, ask one short question: "I know Whole Milk, Skim Milk and Oat Milk. Which one?" If none can be (baking paper for wrapping paper), add it as free text without asking.
+2. **`No confident product match` or `Ambiguous product name`**: read the `matches`. If one could be what the user means, ask one short question: "I know Whole Milk, Skim Milk and Oat Milk. Which one?" The comparison looks at letters, not meaning, so many matches are wrong: if none can be meant (baking paper for wrapping paper), add it as free text without asking.
 
 ```
 User: "Add wrapping paper"
