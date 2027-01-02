@@ -125,9 +125,9 @@ in the ☰ menu: it opens the same page outside the panel frame.
 The scan list is kept in the add-on's `/data` and survives
 restarts and updates.
 
-The same page uploads PDFs for your assistant: choose **Upload PDF** in its ☰ menu (a receipt,
-a recipe; text PDFs up to 10 MB). The add-on keeps only the text, for 3 days,
-in `/data`; your assistant reads it with `list_document_uploads` and
+The same page uploads PDFs and photos for your assistant: choose **Upload** in its ☰ menu
+(a receipt, a recipe; up to 10 MB per file). The add-on keeps the text of a PDF or a smaller
+copy of a photo, for 3 days, in `/data`; your assistant reads it with `list_document_uploads` and
 `get_document_upload`. See the
 [README](https://github.com/rabefabi/grocy-mcp#scanner-page).
 

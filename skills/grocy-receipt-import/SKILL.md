@@ -27,8 +27,8 @@ Load the **grocy-household-profile** skill for: locations, quantity units and ty
 
 - `check_receipt(store=..., total=..., lines=[...])` — resolves every line, computes the stock amount it adds and checks the sum. Changes nothing. Returns `ok`, `sum` (`difference` = total − sum of all lines), `counts` and per line `status`: `alias` (known), `assigned` (you gave the product; `learns_alias` shows the alias that will be remembered), `unknown` (with up to 3 `candidates`), `needs_conversion` (a weight line whose product has no real kg conversion, or a known line whose remembered package size is in a unit without a real conversion to the stock unit), `needs_amount` (the product is bought and stocked in pieces and nobody said yet how many one pack holds) or `skipped`. `note` is the brand or variety the stock entry will get, null when none is known. `issue` explains every line that blocks booking; `warning` marks a line that books 1 per piece because its package size is unknown. `store_exists` says whether Grocy knows the store yet (`purchase_receipt` creates it).
 - `purchase_receipt(store=..., total=..., lines=[...], note=..., document_id=...)` — books all product lines, learns the aliases of assigned lines, reduces the shopping list. Books **nothing** if any line has an issue or the sum is off (`status: "rejected"`). `document_id` (only when the lines came from a document upload) deletes that upload once the receipt is booked; on `rejected` or `partial` it stays, and an unknown id does not stop the booking (`document_upload.error`).
-- `list_document_uploads()` — the PDFs the user uploaded on the scanner page (`id`, `file_name`, `uploaded_at`, `read_at`: null until read, `first_line`, `pages`, `chars`), newest first.
-- `get_document_upload(id=...)` — the text of one upload, pages under `--- page N ---` separators, and marks it read. Cut at 100 000 characters with `truncated: true`.
+- `list_document_uploads()` — the PDFs and photos the user uploaded on the scanner page (`id`, `file_name`, `uploaded_at`, `read_at`: null until read, `first_line`, `pages`, `chars`; a photo has `photo: true` instead of these three), newest first.
+- `get_document_upload(id=...)` — the text of one upload, pages under `--- page N ---` separators, and marks it read. Cut at 100 000 characters with `truncated: true`. A photo comes as an image.
 - `get_products(query=...)` — search similar products before proposing a new one; the matches are in `items`.
 - `create_product(...)`, `create_quantity_unit_conversion(...)`, `add_product_barcode(...)`, `remove_product_barcode(barcode=...)` — see grocy-product-management.
 
@@ -50,13 +50,13 @@ Pass **every** line of the receipt, skipped ones included, in printed order. The
 
 ## Where the receipt comes from
 
-Read the receipt whichever way you can: a PDF, a photo or pasted text you read yourself. When the user says "I uploaded the receipt", or shares a PDF that does not reach you (some chat clients do not pass attachments on, and you have no way to read one), use the document upload:
+Read the receipt whichever way you can: a PDF, a photo or pasted text you read yourself. When the user says "I uploaded the receipt", or shares a PDF or photo that does not reach you (some chat clients do not pass attachments on), use the document upload:
 
-1. `list_document_uploads()`. Take the newest upload with `read_at` null; with several unread ones, ask which one is meant by `file_name` and `first_line`. None: ask the user to upload the PDF on the scanner page (*Upload PDF* in its ☰ menu). The server keeps only the text, for 3 days.
-2. `get_document_upload(id=...)`: the text is the PDF's own, see below. Pass its lines through the workflow as usual.
+1. `list_document_uploads()`. Take the newest upload with `read_at` null; with several unread ones, ask which one is meant by `file_name` and `first_line`. None: ask the user to upload the PDF or photos on the scanner page (*Upload* in its ☰ menu). The server keeps an upload for 3 days.
+2. `get_document_upload(id=...)`: the text is the PDF's own, see below; a photo you read yourself. Pass the lines through the workflow as usual.
 3. Book with `purchase_receipt(..., document_id=<id>)`, so the upload is deleted and not booked twice. After `rejected` or `partial` it stays for the retry.
 
-The server only extracts text. A scan or photo has no text and is refused on upload: the user sends it to you as a photo.
+Each photo is its own upload. Photos uploaded within a few minutes are usually parts of one receipt, the first uploaded at the top: read them all before `check_receipt`, count lines that show on two photos once, and book with the `document_id` of any one of them (the others expire). If you had to ask the user something, open the photos again before you book: you may no longer see them.
 
 ## Reading a REWE eBon
 
@@ -158,7 +158,7 @@ Not booked: deposit 0.25, service fee 1.50.
 | Situation | Action |
 |---|---|
 | "I uploaded the receipt" | `list_document_uploads` → newest unread → `get_document_upload` → `check_receipt` → `purchase_receipt(document_id=...)` |
-| PDF shared in the chat but it does not reach you | point the user to the scanner page: *Upload PDF* |
+| PDF or photo shared in the chat but it does not reach you | point the user to the scanner page: *Upload* |
 | Receipt shared | read lines → `check_receipt` → `ok`? `purchase_receipt` : ask once |
 | Same text twice on one receipt | pass both lines; assign both if unknown. Two different products for the same text: `remember_alias: false` on one |
 | `issue` mentions tare weight | the product is weighed with its container; `skip: true` and book it with the user by hand |

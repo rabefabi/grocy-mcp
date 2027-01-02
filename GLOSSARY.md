@@ -43,7 +43,7 @@ _Avoid_: Scan session, inventory session, Merkliste, watch list, basket
 ### Documents
 
 **Document upload**:
-A PDF the user uploaded on the scanner page so the assistant can read it, kept only as its text and only for a few days. It can be a **Receipt**, a recipe or anything else.
+A PDF or one photo the user uploaded on the scanner page so the assistant can read it, kept only for a few days: a PDF as its text, a photo as a smaller copy. It can be a **Receipt**, a recipe or anything else.
 _Avoid_: Upload, pending receipt, attachment, offener Bon
 
 ### Versioning
