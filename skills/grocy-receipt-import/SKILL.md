@@ -140,7 +140,14 @@ User: "2 yes, 5 about 3 per kg, 8 ok, 12 yes, 10 per pack, 16 was chocolate"
 
 An `issue` saying the alias belongs to another product means the line was assigned differently before. Ask which is right: keep the old one (drop `product_name`), book this once with `remember_alias: false`, or move it with `remove_product_barcode(barcode="rewe:...")` and book again.
 
-### Step 4: Summary
+### Step 4: Clean up the shopping list
+
+The import reduces products only. `get_shopping_list()` afterwards:
+
+- Free text (`product_id` null) that is on the receipt: remove it with `remove_from_shopping_list(item_id=...)`.
+- Ticked items left over: offer to remove them with `remove_from_shopping_list(done_only=True)`. Only after the receipt is booked completely, never after `rejected` or `partial`.
+
+### Step 5: Summary
 
 Keep it short:
 

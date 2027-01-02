@@ -366,5 +366,5 @@ If barcode or query returns no results:
 - **grocy-inventory-management**: After creating product, add stock there
 - **grocy-inventory-count**: The scan list booked as the inventory of one location
 - **grocy-recipe-import**: May need to create products for recipe ingredients
-- **grocy-shopping-list**: Products must exist before adding to shopping list
+- **grocy-shopping-list**: One-off items go on the list as free text; create a product only for stock, a minimum stock or recipes
 - **grocy-household-profile**: Provides default locations, units, groups
